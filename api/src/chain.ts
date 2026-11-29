@@ -73,6 +73,17 @@ export class Chain {
       return !!e && (e.code === 429 || e.code === -32005 || /rate|limit|too many|capacity|exceed|throttl/i.test(String(e.message ?? "")));
     });
     if (limited) throw new ApiError(503, "chain_busy", "The Robinhood Chain node is rate-limiting us right now. Try again in a minute.");
+    // A node whose plan cannot serve a call is not a revert either: the next node may serve it. Seen 2026-11-29 inside
+    // a batch with HTTP 200: free Chainstack refuses eth_getLogs and block headers older than ~10 blocks ("Archive,
+    // Debug and Trace requests are not available on your current plan", -32002); free Alchemy caps eth_getLogs at a
+    // 10-block range ("Under the Free tier plan ... Upgrade to PAYG", -32600). Read as reverts, every launch scan failed.
+    // A node a few blocks behind the others answers a range past its own head the same way ("block range extends
+    // beyond current head block", -32602, the public node): another node has those blocks.
+    const unsupported = (body as { error?: { message?: unknown } }[]).some((r) => {
+      const e = r?.error;
+      return !!e && /current plan|free tier|upgrade to|archive|beyond current head/i.test(String(e.message ?? ""));
+    });
+    if (unsupported) throw new ApiError(502, "chain_unsupported", "No Robinhood Chain node could serve this request just now.");
     const out = new Map<number, unknown>();
     for (const r of body as { id?: unknown; result?: unknown; error?: unknown }[]) {
       if (typeof r?.id === "number" && r.error === undefined) out.set(r.id, r.result);

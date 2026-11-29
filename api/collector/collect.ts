@@ -68,12 +68,17 @@ export async function collect(d: CollectDeps): Promise<{ tokens: number; rows: n
     if (!res.ok) throw new Error(`snapshot chunk ${i / size + 1} refused: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
     sent += part.length;
   }
-  // Pons launches of the last ~26 hours (GET /v1/markets). A failure here never fails the price run.
+  // Pons launches (GET /v1/markets): the ones after the newest launch the API already has, at most a day back.
+  // A failure here never fails the price run.
   let launches: number | null = null;
   try {
-    const found = await recentLaunches(chain);
+    const launchesUrl = d.apiBase.replace(/\/+$/, "") + "/internal/launches";
+    const cursor = await d.fetch(launchesUrl, { headers: { authorization: `Bearer ${d.ingestKey}` } });
+    if (!cursor.ok) throw new Error(`launch cursor refused: HTTP ${cursor.status}`);
+    const { lastBlock } = (await cursor.json()) as { lastBlock: number | null };
+    const found = await recentLaunches(chain, lastBlock);
     for (let i = 0; i < found.length; i += 300) {
-      const res = await d.fetch(d.apiBase.replace(/\/+$/, "") + "/internal/launches", {
+      const res = await d.fetch(launchesUrl, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${d.ingestKey}` },
         body: JSON.stringify({ launches: found.slice(i, i + 300) }),

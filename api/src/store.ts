@@ -213,6 +213,16 @@ export async function postLaunches(db: D1Like | undefined, ingestKey: string | u
   return json(200, { ok: true, launches: list.length });
 }
 
+// GET /internal/launches: the newest launch block already stored. The collector scans only the blocks after it, so a
+// run looks up block times and names for new launches only; rescanning the whole 26-hour window every run was about
+// 1,400 chain calls and hit every node's rate limit (2026-11-29).
+export async function getLaunchCursor(db: D1Like | undefined, ingestKey: string | undefined, req: Request): Promise<Response> {
+  if (!db || !ingestKey) throw new ApiError(503, "ingest_off", "Snapshots are not set up on this server.");
+  if (!sameKeyOk(req, ingestKey)) throw new ApiError(401, "unauthorized", "Wrong or missing key.");
+  const row = await db.prepare("SELECT MAX(block) AS block FROM launches").first<{ block: number | null }>();
+  return json(200, { lastBlock: row?.block ?? null });
+}
+
 type LaunchDb = { token: string; pool: string; creator: string; block: number; created_at: number; symbol: string | null; name: string | null };
 
 // GET /v1/markets?hours=1..168&limit=1..200: newest Pons launches, each with how many launches in the window share its
