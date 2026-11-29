@@ -2,19 +2,19 @@
 name: equito
 description: Live data and ready-to-sign trades for every stock token (tokenized stocks such as NVDA, AAPL, TSLA) on Robinhood Chain, through the Equito API or its MCP server. Use when the user asks about a stock token's price, its premium or discount to the real stock, Uniswap pool depth, candles, a wallet's stock-token holdings, dividends and splits, SEC fundamentals, new token launches, price alerts, a swap quote, or wants to buy or sell a stock token on Robinhood Chain.
 metadata:
-  homepage: https://equito.pages.dev
-  docs: https://equito.pages.dev/docs
+  homepage: https://equito.pro
+  docs: https://equito.pro/docs
 ---
 
 # Equito
 
-Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): the Robinhood-issued tokens that track real shares. Base URL: `https://equito.pages.dev`. Every answer is JSON; errors look like `{"error": {"code", "message"}}`.
+Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): the Robinhood-issued tokens that track real shares. Base URL: `https://api.equito.pro`. Every answer is JSON; errors look like `{"error": {"code", "message"}}`.
 
 ## Pick a way in
 
-1. **MCP tools** (best when your client has them): the server is `https://equito.pages.dev/mcp` (streamable HTTP). One tool per endpoint below, plus `get_pricing`.
-2. **HTTP**: `GET https://equito.pages.dev/v1/...` with any HTTP client. No key, no signup.
-3. **Machine-readable lists**: `https://equito.pages.dev/llms.txt` and `https://equito.pages.dev/openapi.json`.
+1. **MCP tools** (best when your client has them): the server is `https://api.equito.pro/mcp` (streamable HTTP). One tool per endpoint below, plus `get_pricing`.
+2. **HTTP**: `GET https://api.equito.pro/v1/...` with any HTTP client. No key, no signup.
+3. **Machine-readable lists**: `https://api.equito.pro/llms.txt` and `https://api.equito.pro/openapi.json`.
 
 ## Cost
 
@@ -60,6 +60,6 @@ Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): 
 ## Example
 
 ```bash
-curl https://equito.pages.dev/v1/stats/NVDA
-curl "https://equito.pages.dev/v1/quote?symbol=NVDA&side=buy&amount=100"
+curl https://api.equito.pro/v1/stats/NVDA
+curl "https://api.equito.pro/v1/quote?symbol=NVDA&side=buy&amount=100"
 ```
