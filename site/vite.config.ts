@@ -47,8 +47,8 @@ export function projectFacts(ca: string): string {
 
 // Search and share metadata. The site is one React app, so without this every address would carry the home page's
 // title and description. index.html holds a <!--page-meta--> slot; the home page fills it here, and after the build
-// seoPages() writes one HTML file per route (dist/stats.html, dist/docs/mcp.html, ...) with that route's own block.
-// Cloudflare Pages serves dist/docs/mcp.html at /docs/mcp. Docs titles and leads come from the docs pages themselves.
+// seoPages() writes one HTML file per route (dist/stats.html, dist/docs/mcp.html, ...) with that route's own block,
+// plus dist/404.html for every other path. Cloudflare Pages serves dist/docs/mcp.html at /docs/mcp. Docs titles and leads come from the docs pages themselves.
 type Route = { path: string; title: string; description: string }
 const META_SLOT = '<!--page-meta-->'
 const META_END = '<!--/page-meta-->'
@@ -107,6 +107,20 @@ export function pageMeta(r: Route): string {
   return [META_SLOT, ...tags, META_END].join('\n    ')
 }
 
+// dist/404.html: Cloudflare Pages answers every path without a file of its own with this page and status 404 (with
+// no top-level 404.html it would treat the site as a single-page app and answer 200 with the home page). No
+// canonical, and noindex, so a mistyped address never shows up in search as a copy of the home page.
+export function notFoundMeta(): string {
+  const description = 'This address does not exist on Equito.'
+  return [
+    META_SLOT,
+    '<title>Page not found · Equito</title>',
+    `<meta name="description" content="${description}" />`,
+    '<meta name="robots" content="noindex" />',
+    META_END,
+  ].join('\n    ')
+}
+
 export function sitemap(all: Route[]): string {
   const urls = all.map((r) => `  <url><loc>${r.path === '/' ? `${SITE}/` : SITE + r.path}</loc></url>`)
   return ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', ...urls, '</urlset>', ''].join('\n')
@@ -145,6 +159,7 @@ function seoPages(): Plugin {
         mkdirSync(path.dirname(file), { recursive: true })
         writeFileSync(file, home.replace(block, pageMeta(r)))
       }
+      writeFileSync(path.join(outDir, '404.html'), home.replace(block, notFoundMeta()))
       writeFileSync(path.join(outDir, 'sitemap.xml'), sitemap(all))
       writeFileSync(path.join(outDir, 'robots.txt'), robots())
     },

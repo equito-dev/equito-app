@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Bot, Check, Coins, Copy, FileText, Gauge, KeyRound, LineChart, Repeat, Wallet, Zap } from 'lucide-react'
 import { TOKEN_ADDRESS } from './data/token'
 import { useBoard, type Board, type BoardToken } from './data/board'
@@ -10,12 +10,14 @@ import { FREE_CALLS_PER_DAY, callPrice } from '../../api/src/x402.ts'
 const DOCS = '/docs'
 const REPO = 'https://github.com/equito-dev/equito-app'
 
-// Pages, picked by path: / (home), /stats, /docs and /docs/*. Cloudflare serves index.html for every path.
+// Pages, picked by path: / (home), /stats, /docs and /docs/*; anything else is the not-found page. Each known route
+// has its own HTML file in dist (vite.config.ts); every other path gets dist/404.html with a real 404 status.
 export default function App() {
   const board = useBoard()
   const path = typeof window === 'undefined' ? '/' : window.location.pathname.replace(/\/+$/, '') || '/'
   const docs = path === '/docs' || path.startsWith('/docs/')
-  const page = path === '/stats' ? <StatsPage /> : docs ? <DocsPage slug={path.slice('/docs/'.length)} /> : null
+  const page = pageFor(path, docs)
+  useScrollToHash(page === null, board.status !== 'loading')
   return (
     <div className="min-h-screen bg-paper">
       <Nav home={page === null} />
@@ -34,6 +36,43 @@ export default function App() {
       )}
       <Footer />
     </div>
+  )
+}
+
+// null means the home page.
+function pageFor(path: string, docs: boolean) {
+  if (path === '/') return null
+  if (path === '/stats') return <StatsPage />
+  if (docs) return <DocsPage slug={path.slice('/docs/'.length)} />
+  return <NotFound />
+}
+
+// A link such as equito.pro/#pricing: the browser looks for #pricing before React has drawn it, finds nothing and
+// stays at the top. Scroll once the page is drawn, and once more after the markets table has loaded (it grows by a
+// dozen rows and pushes every section below it down), unless the visitor has scrolled in between.
+function useScrollToHash(home: boolean, boardSettled: boolean) {
+  const placedAt = useRef<number | null>(null)
+  useEffect(() => {
+    if (!home || !window.location.hash) return
+    const target = document.getElementById(window.location.hash.slice(1))
+    if (!target) return
+    if (placedAt.current !== null && Math.abs(window.scrollY - placedAt.current) > 2) return
+    target.scrollIntoView()
+    placedAt.current = window.scrollY
+  }, [home, boardSettled])
+}
+
+function NotFound() {
+  return (
+    <main className="mx-auto max-w-3xl px-4 py-32 sm:px-8">
+      <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted">// 404</p>
+      <h1 className="mt-4 text-4xl font-semibold tracking-[-0.03em] sm:text-5xl">Page not found</h1>
+      <p className="mt-4 text-lg text-muted">
+        Nothing lives at this address. Try the <a href="/" className="font-medium text-ink underline underline-offset-4">home page</a>, the{' '}
+        <a href={DOCS} className="font-medium text-ink underline underline-offset-4">docs</a> or the{' '}
+        <a href="/stats" className="font-medium text-ink underline underline-offset-4">market stats</a>.
+      </p>
+    </main>
   )
 }
 

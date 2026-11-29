@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --port 4320",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --port 4320"
+    "preview": "vite preview --port 4320",
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter-tight": "^5.2.0",

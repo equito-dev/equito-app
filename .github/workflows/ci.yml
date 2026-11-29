@@ -65,3 +65,6 @@ jobs:
         working-directory: site
       - run: npm run build
         working-directory: site
+      # Checks the built files: every route has its HTML file, and the 404 page stays out of search.
+      - run: npm test
+        working-directory: site
