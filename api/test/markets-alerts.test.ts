@@ -5,7 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { createHmac } from "node:crypto";
 import { encodeFunctionResult, parseAbi } from "viem";
 import { createApp, type Env } from "../src/worker.ts";
-import { Chain } from "../src/chain.ts";
+import { Chain, PUBLIC_RPC } from "../src/chain.ts";
+import { collect } from "../collector/collect.ts";
 import { LAUNCHER, LAUNCH_TOPIC, parseLaunchLog, recentLaunches } from "../src/launches.ts";
 import { safeWebhook } from "../src/alerts.ts";
 import type { D1Like, D1Statement } from "../src/store.ts";
@@ -60,6 +61,101 @@ test("recentLaunches reads the events, their block times, symbols and names", as
   assert.equal(launches[0].symbol, "PEPE");
   assert.equal(launches[0].name, "Pepe Coin");
   assert.equal(launches[0].createdAt, Math.floor(NOW / 1000) * 1000);
+});
+
+// Regression, 2026-11-29: every collector run logged "getLogs failed". The free private plans refuse eth_getLogs over
+// the 26-hour window and old block headers (this is Chainstack's real answer, inside a 200 batch), and the client
+// read that as a revert instead of asking the next node.
+test("the collector stores launches when the private node's plan refuses eth_getLogs and old blocks", async () => {
+  const env: Env = { DB: fakeD1(), INGEST_KEY: KEY };
+  const app = createApp({ fetch: (async () => { throw new Error("no network"); }) as typeof fetch, now: () => NOW });
+  const ZERO = "0x" + "0".repeat(64);
+  const scannedFrom: number[] = [];
+  const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/rhj/assets")) return Response.json({ assets: [{ tokenSymbol: "NVDA", deployments: [{ contractAddress: NVDA, chainId: 4663 }], currentMultiplier: 1 }] });
+    if (url.endsWith("/rhj/prices/NVDA")) return Response.json({ quotes: [{ tokenSymbol: "NVDA", bid: "150", ask: "152", tokenBid: "150", tokenAsk: "152" }] });
+    if (url.startsWith("https://api.equito.pro/internal/")) return app(new Request(url, init), env);
+    const batch = JSON.parse(String(init!.body)) as { id: number; method: string; params: any[] }[];
+    if (url === "https://private.test") {
+      return Response.json(batch.map((c) => c.method === "eth_getLogs" || c.method === "eth_getBlockByNumber"
+        ? { jsonrpc: "2.0", id: c.id, error: { code: -32002, message: "Archive, Debug and Trace requests are not available on your current plan." } }
+        : { jsonrpc: "2.0", id: c.id, result: c.method === "eth_blockNumber" ? "0x" + (2_000_000).toString(16) : ZERO }));
+    }
+    if (url === PUBLIC_RPC) {
+      return Response.json(batch.map((c) => {
+        let result: unknown = null;
+        if (c.method === "eth_blockNumber") result = "0x" + (2_000_000).toString(16);
+        if (c.method === "eth_getLogs") {
+          const from = Number.parseInt(c.params[0].fromBlock, 16);
+          scannedFrom.push(from);
+          result = [log(TOKEN, 1_999_000), log(COPY, 1_999_500)].filter((l) => Number.parseInt(l.blockNumber, 16) >= from);
+        }
+        if (c.method === "eth_getBlockByNumber") result = { timestamp: "0x" + Math.floor((NOW - 60_000) / 1000).toString(16) };
+        if (c.method === "eth_call") {
+          const isSymbol = c.params[0].data === "0x95d89b41";
+          result = encodeFunctionResult({ abi: NAMES, functionName: isSymbol ? "symbol" : "name", result: isSymbol ? "PEPE" : "Pepe Coin" });
+        }
+        return { jsonrpc: "2.0", id: c.id, result };
+      }));
+    }
+    throw new Error("unexpected " + url);
+  }) as typeof fetch;
+  const run = () => collect({ fetch: f, rpcUrls: ["https://private.test", PUBLIC_RPC], apiBase: "https://api.equito.pro", ingestKey: KEY, now: () => NOW, log: () => {} });
+  assert.equal((await run()).launches, 2);
+  const m = (await (await app(new Request("https://api.equito.pro/v1/markets?hours=24"), env)).json()) as any;
+  assert.deepEqual(m.launches.map((l: any) => l.token).sort(), [TOKEN, COPY]);
+  // The next run starts after the newest stored launch: nothing new, nothing looked up again.
+  assert.equal((await run()).launches, 0);
+  assert.equal(scannedFrom.at(-1), 1_999_501);
+});
+
+test("GET /internal/launches tells the collector the newest stored launch block", async () => {
+  const env: Env = { DB: fakeD1(), INGEST_KEY: KEY };
+  const app = createApp({ fetch: (async () => { throw new Error("no network"); }) as typeof fetch, now: () => NOW });
+  const cursor = (key: string) => app(new Request("https://api.equito.pro/internal/launches", { headers: { authorization: `Bearer ${key}` } }), env);
+  assert.equal((await cursor("x".repeat(40))).status, 401);
+  assert.deepEqual(await (await cursor(KEY)).json(), { lastBlock: null });
+  const body = { launches: [
+    { token: TOKEN, pool: POOL, creator: CREATOR, block: 7, createdAt: NOW, symbol: "A", name: "A" },
+    { token: COPY, pool: POOL, creator: CREATOR, block: 9, createdAt: NOW, symbol: "B", name: "B" },
+  ] };
+  await app(new Request("https://api.equito.pro/internal/launches", { method: "POST", headers: { authorization: `Bearer ${KEY}` }, body: JSON.stringify(body) }), env);
+  assert.deepEqual(await (await cursor(KEY)).json(), { lastBlock: 9 });
+});
+
+test("recentLaunches takes the oldest first, never splits a block, and looks up 20 calls at a time", async () => {
+  const tokens = Array.from({ length: 30 }, (_, i) => "0x" + (0xa000 + i).toString(16).padStart(40, "0"));
+  // blocks 100..114, two launches each; with max 5 the cut would split block 102, so only blocks 100 and 101 are taken
+  const logs = tokens.map((t, i) => log(t, 100 + Math.floor(i / 2)));
+  const sizes: number[] = [];
+  let missingBlock: number | null = null;
+  const f = (async (_: RequestInfo | URL, init?: RequestInit) => {
+    const batch = JSON.parse(String(init!.body)) as { id: number; method: string; params: any[] }[];
+    if (batch[0].method !== "eth_blockNumber" && batch[0].method !== "eth_getLogs") sizes.push(batch.length);
+    return Response.json(batch.map((c) => {
+      let result: unknown = null;
+      if (c.method === "eth_blockNumber") result = "0x" + (200).toString(16);
+      if (c.method === "eth_getLogs") result = logs.filter((l) => Number.parseInt(l.blockNumber, 16) >= Number.parseInt(c.params[0].fromBlock, 16));
+      if (c.method === "eth_getBlockByNumber") result = Number.parseInt(c.params[0], 16) === missingBlock ? null : { timestamp: "0x" + Math.floor(NOW / 1000).toString(16) };
+      if (c.method === "eth_call") result = encodeFunctionResult({ abi: NAMES, functionName: "symbol", result: "X" });
+      return { jsonrpc: "2.0", id: c.id, result };
+    }));
+  }) as typeof fetch;
+  const chain = new Chain("https://rpc.test", f);
+
+  const first = await recentLaunches(chain, null, 5);
+  assert.deepEqual(first.map((l) => l.block), [100, 100, 101, 101]);
+
+  const all = await recentLaunches(chain, 101);
+  assert.equal(all.length, 26);
+  assert.equal(all[0].block, 102);
+  assert.ok(sizes.every((n) => n <= 20), `batch sizes ${sizes.join(",")}`);
+
+  // A block whose time cannot be read stops the run there, so the next run (after the newest stored block) retries it.
+  missingBlock = 105;
+  const stopped = await recentLaunches(chain, 101);
+  assert.deepEqual([...new Set(stopped.map((l) => l.block))], [102, 103, 104]);
 });
 
 test("launches are stored through the API and /v1/markets flags reused tickers", async () => {

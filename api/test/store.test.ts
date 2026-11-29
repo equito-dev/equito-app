@@ -86,7 +86,7 @@ test("the collector reads every token and stores them through the API", async ()
       const batch = JSON.parse(String(init!.body)) as { id: number }[];
       return Response.json(batch.map((c) => ({ jsonrpc: "2.0", id: c.id, result: c.id === 0 ? "0x" + (18).toString(16).padStart(64, "0") : c.id === 1 ? "0x" + (1000n * 10n ** 18n).toString(16).padStart(64, "0") : ZERO })));
     }
-    if (url === "https://api.equito.pro/internal/snapshot") return app(new Request(url, init), env);
+    if (url.startsWith("https://api.equito.pro/internal/")) return app(new Request(url, init), env);
     throw new Error("unexpected " + url);
   }) as typeof fetch;
   const r = await collect({ fetch: f, rpcUrls: ["https://rpc.test"], apiBase: "https://api.equito.pro", ingestKey: KEY, now: () => NOW, log: () => {} });

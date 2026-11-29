@@ -8,7 +8,7 @@ import { FreeTier, callerKey, meter, pricing, type MeterEnv } from "./metering.t
 import { getPortfolio, getQuote, getStats, postTradeBuild } from "./onchain.ts";
 import { Robinhood } from "./robinhood.ts";
 import { checkSymbol } from "./market.ts";
-import { getBoard, getHistory, getMarkets, getOverview, listStats, postLaunches, postSnapshot, type D1Like } from "./store.ts";
+import { getBoard, getHistory, getLaunchCursor, getMarkets, getOverview, listStats, postLaunches, postSnapshot, type D1Like } from "./store.ts";
 import { checkAlerts, createAlert, deleteAlert, getAlert } from "./alerts.ts";
 import { PAID_PREFIX, discovery } from "./discovery.ts";
 import { handleMcp } from "./mcp.ts";
@@ -136,6 +136,7 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
       });
     }
     if (req.method === "POST" && path === "/internal/launches") return safe(() => postLaunches(env.DB, env.INGEST_KEY, req, now));
+    if (req.method === "GET" && path === "/internal/launches") return safe(() => getLaunchCursor(env.DB, env.INGEST_KEY, req));
     // Reading or deleting an alert is free: the id is the key.
     const alertId = path.match(/^\/v1\/alerts\/([^/]+)$/)?.[1];
     if (alertId && req.method === "GET") return safe(() => getAlert(env.DB, alertId));

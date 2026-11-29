@@ -8,8 +8,14 @@ import type { Chain } from "./chain.ts";
 
 export const LAUNCHER = "0xe33e9e479df8802cb0866d5d05258bec4cf62948";
 export const LAUNCH_TOPIC = "0xdcacba5e347ae7abd91cb519eb877af8fa7774e347b85dd3ddcd24a2ba8cdf37";
-// Robinhood Chain makes about 35,000 blocks an hour; 26 hours overlaps the previous run even when GitHub starts late.
+// Robinhood Chain makes about 35,000 blocks an hour. A run scans the blocks after the newest launch already stored,
+// never further back than 26 hours.
 export const LOOKBACK_BLOCKS = 26 * 35_000;
+// Per run, oldest first: at most MAX_PER_RUN launches get their block time and names; the rest wait for the next run.
+// The lookups go DETAIL_BATCH calls at a time: the free private plans allow about 25 requests a second and answer a
+// 100-call batch with 429 (2026-11-29, 476 launches in 26 hours, ~1,400 calls).
+export const MAX_PER_RUN = 100;
+const DETAIL_BATCH = 20;
 
 const NAMES = parseAbi(["function symbol() view returns (string)", "function name() view returns (string)"]);
 const WORD_ADDRESS = /^0x0{24}([0-9a-fA-F]{40})$/;
@@ -42,27 +48,45 @@ function text(abiName: "symbol" | "name", raw: unknown): string | null {
   }
 }
 
-// Every launch in the last `lookback` blocks, with its block time, symbol and name.
-export async function recentLaunches(chain: Chain, lookback = LOOKBACK_BLOCKS): Promise<Launch[]> {
+// The oldest `max` launches of a list sorted by block, without splitting the last block (unless that one block alone
+// holds more than `max`): the next run starts after the newest stored block, so a split block would lose its rest.
+function oldestWholeBlocks(sorted: LaunchLog[], max: number): LaunchLog[] {
+  if (sorted.length <= max) return sorted;
+  const head = sorted.slice(0, max);
+  const whole = head.filter((l) => l.block < sorted[max].block);
+  return whole.length > 0 ? whole : head;
+}
+
+async function rpcInSmallBatches(chain: Chain, list: { method: string; params: unknown[] }[]): Promise<(unknown | null)[]> {
+  const out: (unknown | null)[] = [];
+  for (let i = 0; i < list.length; i += DETAIL_BATCH) out.push(...(await chain.rpc(list.slice(i, i + DETAIL_BATCH))));
+  return out;
+}
+
+// The launches after block `after` (null: the whole lookback window), oldest first, at most `max`, each with its block
+// time, symbol and name. A block is never split and nothing after a block whose time could not be read is returned,
+// so the next run, which starts after the newest stored block, misses nothing.
+export async function recentLaunches(chain: Chain, after: number | null = null, max = MAX_PER_RUN, lookback = LOOKBACK_BLOCKS): Promise<Launch[]> {
   const [headRaw] = await chain.rpc([{ method: "eth_blockNumber", params: [] }]);
   const head = hexNum(headRaw);
   if (head === null) throw new Error("could not read the newest block");
-  const from = Math.max(1, head - lookback);
-  const [logs] = await chain.rpc([{ method: "eth_getLogs", params: [{ address: LAUNCHER, topics: [LAUNCH_TOPIC], fromBlock: "0x" + from.toString(16), toBlock: "0x" + head.toString(16) }] }]);
+  const from = Math.max(1, head - lookback, after === null ? 1 : after + 1);
+  if (from > head) return [];
+  // "latest", not `head`: the head came from one node, and a node a few blocks behind refuses a range past its own.
+  const [logs] = await chain.rpc([{ method: "eth_getLogs", params: [{ address: LAUNCHER, topics: [LAUNCH_TOPIC], fromBlock: "0x" + from.toString(16), toBlock: "latest" }] }]);
   if (!Array.isArray(logs)) throw new Error("getLogs failed");
-  const found = logs.map(parseLaunchLog).filter((l): l is LaunchLog => l !== null);
+  const sorted = logs.map(parseLaunchLog).filter((l): l is LaunchLog => l !== null).sort((a, b) => a.block - b.block);
+  let found = oldestWholeBlocks(sorted, max);
   if (found.length === 0) return [];
 
   const blocks = [...new Set(found.map((l) => l.block))];
-  const times = await chain.rpc(blocks.map((b) => ({ method: "eth_getBlockByNumber", params: ["0x" + b.toString(16), false] })));
+  const times = await rpcInSmallBatches(chain, blocks.map((b) => ({ method: "eth_getBlockByNumber", params: ["0x" + b.toString(16), false] })));
   const timeOf = new Map(blocks.map((b, i) => [b, hexNum((times[i] as { timestamp?: unknown } | null)?.timestamp)]));
-  const names = await chain.rpc(
+  const missing = blocks.find((b) => !timeOf.get(b));
+  if (missing !== undefined) found = found.filter((l) => l.block < missing);
+  const names = await rpcInSmallBatches(
+    chain,
     found.flatMap((l) => (["symbol", "name"] as const).map((fn) => ({ method: "eth_call", params: [{ to: l.token, data: encodeFunctionData({ abi: NAMES, functionName: fn }) }, "latest"] }))),
   );
-  return found
-    .map((l, i) => {
-      const ts = timeOf.get(l.block);
-      return ts ? { ...l, createdAt: ts * 1000, symbol: text("symbol", names[2 * i]), name: text("name", names[2 * i + 1]) } : null;
-    })
-    .filter((l): l is Launch => l !== null);
+  return found.map((l, i) => ({ ...l, createdAt: timeOf.get(l.block)! * 1000, symbol: text("symbol", names[2 * i]), name: text("name", names[2 * i + 1]) }));
 }
