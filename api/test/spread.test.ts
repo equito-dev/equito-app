@@ -49,7 +49,7 @@ function gldApp() {
 }
 
 test("GET /v1/prices for a wide quote: tokenPrice null, the spread and the raw bid/ask still shown", async () => {
-  const res = await gldApp()(new Request("https://equito.pages.dev/v1/prices/GLD"), {} as Env);
+  const res = await gldApp()(new Request("https://api.equito.pro/v1/prices/GLD"), {} as Env);
   assert.equal(res.status, 200);
   const b = (await res.json()) as any;
   assert.equal(b.tokenPrice, null);

@@ -1,6 +1,6 @@
 {
   "name": "equito",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Stock token data on Robinhood Chain: prices, DEX premium, pools, candles, portfolios, SEC research, Uniswap quotes and unsigned trades. Pays per call over x402 when you hand it a signer.",
   "license": "MIT",
   "type": "module",
@@ -12,7 +12,7 @@
   "engines": { "node": ">=18" },
   "keywords": ["robinhood-chain", "tokenized-stocks", "stock-tokens", "x402", "uniswap", "ai-agents", "api"],
   "repository": { "type": "git", "url": "git+https://github.com/equito-dev/equito-app.git", "directory": "sdk" },
-  "homepage": "https://equito.pages.dev/docs/sdk",
+  "homepage": "https://equito.pro/docs/sdk",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepublishOnly": "npm run build && npm test",

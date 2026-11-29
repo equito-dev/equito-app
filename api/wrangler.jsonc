@@ -17,9 +17,10 @@
   "name": "equito-api",
   "main": "./src/worker.ts",
   "compatibility_date": "2026-11-01",
-  // No public address of its own: until equito.pro is bought, the Pages project "equito" (site/wrangler.jsonc) passes
-  // the API paths to this Worker over a service binding, so the API is https://equito.pages.dev. On domain day add
-  // "routes": [{ "pattern": "api.equito.pro", "custom_domain": true }].
+  // Public address: https://api.equito.pro (a Worker custom domain; wrangler deploy creates its DNS record and
+  // certificate). The Pages project "equito" (site/wrangler.jsonc) also passes the API paths to this Worker over a
+  // service binding, so equito.pro/v1/... and the old equito.pages.dev/v1/... reach the same code.
+  "routes": [{ "pattern": "api.equito.pro", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },

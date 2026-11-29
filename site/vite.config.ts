@@ -152,7 +152,7 @@ function seoPages(): Plugin {
 }
 
 // The agent skill lives in the repo (skills/equito/SKILL.md) for `npx skills add`; the site also serves it at
-// /SKILL.md so `hermes skills install https://equito.pages.dev/SKILL.md` and plain fetches get the same file.
+// /SKILL.md so `hermes skills install https://equito.pro/SKILL.md` and plain fetches get the same file.
 function agentSkill(): Plugin {
   return {
     name: 'equito-agent-skill',
