@@ -23,6 +23,7 @@ export type Entry = {
 };
 
 const symbol: Param = { name: "symbol", in: "path", required: true, description: "Stock token ticker, e.g. NVDA", example: "NVDA" };
+const elysiumQuery: Param = { name: "symbol", in: "path", required: true, description: "A ticker (NVDA: every issuer), a token symbol (wNVDAx) or a token address", example: "NVDA" };
 
 export const CATALOG: Entry[] = [
   { method: "GET", path: "/assets", summary: "Every stock token on Robinhood Chain: symbol, name, contract, multiplier, status, trading capabilities.", units: 1, example: "/assets", tool: "list_assets" },
@@ -100,6 +101,21 @@ export const CATALOG: Entry[] = [
     method: "DELETE", path: "/alerts/{id}", summary: "Stop an alert. Free.", units: 0, tool: "delete_alert", example: "/alerts/{id}",
     params: [{ name: "id", in: "path", required: true, description: "al_ + 32 hex", example: "al_00000000000000000000000000000000" }],
   },
+  // Elysium (chain 99901): xStocks, EQX, Tape and Stockcore tokens, priced from their real pools against the
+  // Hyperliquid xyz stock perp. Beside the Robinhood Chain API until that is switched off.
+  { method: "GET", path: "/elysium/assets", summary: "Every stock token Equito lists on Elysium (xStocks, EQX, Tape, Stockcore): symbol, ticker, issuer, backing (shares or perp), contract, decimals, reference perp. Only these addresses are ever priced, so copycat tokens never show up.", units: 1, example: "/elysium/assets", tool: "elysium_list_assets" },
+  { method: "GET", path: "/elysium/assets/{symbol}", summary: "Elysium tokens for one ticker (every issuer) or one token symbol or address.", units: 1, params: [elysiumQuery], example: "/elysium/assets/NVDA", tool: "elysium_get_asset" },
+  { method: "GET", path: "/elysium/prices/{symbol}", summary: "Live: the Hyperliquid xyz perp (mark, oracle, 24h change, funding, open interest, volume) and each Elysium token's pool price and premium over the mark.", units: 1, params: [elysiumQuery], example: "/elysium/prices/NVDA", tool: "elysium_get_price" },
+  { method: "GET", path: "/elysium/stats/{symbol}", summary: "Live: every issuer's token for a ticker with its pool price, premium over the perp mark, liquidity, 24h volume and each real pool (USDC, HYPE or WHYPE quoted; memecoin pools left out). Deepest token first.", units: 1, params: [elysiumQuery], example: "/elysium/stats/NVDA", tool: "elysium_get_stats" },
+  {
+    method: "GET", path: "/elysium/stats", summary: "Live: every Elysium stock token in one list with price, premium over the perp mark, liquidity and volume, plus the totals.", units: 1, tool: "elysium_list_stats", example: "/elysium/stats",
+    params: [{ name: "sort", in: "query", required: false, description: "liquidity (default), premium (furthest from the perp first) or symbol", example: "liquidity", enum: ["liquidity", "premium", "symbol"] }],
+  },
+  {
+    method: "GET", path: "/elysium/portfolio/{address}", summary: "Every listed stock token a wallet holds on Elysium, valued at its pool price (else the perp mark), plus its USDC and HYPE.", units: 1, tool: "elysium_get_portfolio", example: "/elysium/portfolio/0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136",
+    params: [{ name: "address", in: "path", required: true, description: "Wallet address, 0x + 40 hex", example: "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136" }],
+  },
+  { method: "GET", path: "/elysium/research/{symbol}", summary: "The company behind an Elysium stock token, from SEC EDGAR (same answer as /research). Index tokens (SP500, XYZ100) and GOLD have no company.", units: 1, params: [elysiumQuery], example: "/elysium/research/NVDA", tool: "elysium_get_research" },
 ];
 
 export const PAID_PREFIX = "/v1/paid";

@@ -1,6 +1,6 @@
 ---
 name: equito
-description: Live data and ready-to-sign trades for every stock token (tokenized stocks such as NVDA, AAPL, TSLA) on Robinhood Chain, through the Equito API or its MCP server. Use when the user asks about a stock token's price, its premium or discount to the real stock, Uniswap pool depth, candles, a wallet's stock-token holdings, dividends and splits, SEC fundamentals, new token launches, price alerts, a swap quote, or wants to buy or sell a stock token on Robinhood Chain.
+description: Live data and ready-to-sign trades for stock tokens (tokenized stocks such as NVDA, AAPL, TSLA) on Robinhood Chain and on Elysium (xStocks, EQX, Tape, Stockcore), through the Equito API or its MCP server. Use when the user asks about a stock token's price, its premium or discount to the real stock or the Hyperliquid perp, pool depth, candles, a wallet's stock-token holdings, dividends and splits, SEC fundamentals, new token launches, price alerts, a swap quote, or wants to buy or sell a stock token.
 metadata:
   homepage: https://equito.pro
   docs: https://equito.pro/docs
@@ -8,7 +8,7 @@ metadata:
 
 # Equito
 
-Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): the Robinhood-issued tokens that track real shares. Base URL: `https://api.equito.pro`. Every answer is JSON; errors look like `{"error": {"code", "message"}}`.
+Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): the Robinhood-issued tokens that track real shares, and on Elysium (chain id 99901), where xStocks, EQX, Tape and Stockcore issue them (see the Elysium section). Base URL: `https://api.equito.pro`. Every answer is JSON; errors look like `{"error": {"code", "message"}}`.
 
 ## Pick a way in
 
@@ -19,7 +19,8 @@ Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): 
 ## Cost
 
 - 50 calls a day per IP are free. The header `x-free-calls-left` counts down.
-- After that a call answers **402** with x402 payment terms: $0.02 per call in USDG on Robinhood Chain ($0.04 for `trade/build`). An x402 client signs and retries; over MCP, call the tool again with `payment_signature`.
+- After that a call answers **402** with x402 payment terms: $0.02 per call ($0.04 for `trade/build`), payable in USDC on Base or in USDG on Robinhood Chain (`accepts` lists each option; sign one). An x402 client signs and retries; over MCP, call the tool again with `payment_signature`.
+- Or a prepaid key: send USDC on Elysium to the address in `GET /v1/pricing` (`deposit`), then `POST /v1/keys {"txHash", "signature"}` where the sending wallet signs `Equito deposit <txHash>`. Send the key as `x-api-key` (MCP: `api_key`). Calls are charged from its balance; the balance never expires and is not refunded. `GET /v1/keys/me` shows it.
 - Never pay without the user's say-so. Tell them the price first.
 
 ## Endpoints (all under /v1)
@@ -42,6 +43,22 @@ Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): 
 | An alert's state / stop it | `GET` or `DELETE /v1/alerts/{id}` (free) | `get_alert`, `delete_alert` |
 
 `side` is `buy` (spend `amount` USDG) or `sell` (spend `amount` tokens). `trade/build` takes JSON `{"symbol", "side", "amount", "recipient", "slippageBps"?}`.
+
+## Elysium (chain 99901)
+
+`{symbol}` here is a ticker (`NVDA`: every issuer's token), a token symbol (`wNVDAx`) or a token address. Prices come from real pools quoted in USDC, HYPE or WHYPE (memecoin pools are left out); the reference is the Hyperliquid xyz stock perp, and `premiumPct` is the pool price against its mark. Tokens without a pool have `priceUsd: null`.
+
+| Ask | Call | MCP tool |
+|---|---|---|
+| Every listed Elysium stock token and its issuer | `GET /v1/elysium/assets` | `elysium_list_assets` |
+| Tokens for one ticker or symbol | `GET /v1/elysium/assets/{symbol}` | `elysium_get_asset` |
+| Perp mark, funding, OI and each token's price | `GET /v1/elysium/prices/{symbol}` | `elysium_get_price` |
+| Every issuer's token with pools, premium, liquidity | `GET /v1/elysium/stats/{symbol}` | `elysium_get_stats` |
+| Every Elysium token ranked | `GET /v1/elysium/stats?sort=liquidity` | `elysium_list_stats` |
+| A wallet's Elysium stock tokens, USDC and HYPE | `GET /v1/elysium/portfolio/{address}` | `elysium_get_portfolio` |
+| SEC fundamentals for the company | `GET /v1/elysium/research/{symbol}` | `elysium_get_research` |
+
+Only addresses on Equito's list are ever priced: Elysium has many copycat "stock" tokens. If a user names a contract that `elysium/assets` does not list, say Equito does not recognise it.
 
 ## Reading the numbers
 

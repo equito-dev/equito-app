@@ -3,11 +3,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { isAddress } from "viem";
 import { ISSUERS, STOCK_TOKENS, tickers, tokenByAddress, tokensFor } from "../src/elysium-tokens.ts";
 import { Hyperliquid, HL_INFO, parsePerps } from "../src/hyperliquid.ts";
 import { ElysiumPools, trustedPools } from "../src/elysium-pools.ts";
 import { allStocks, stockView } from "../src/elysium.ts";
+import { createApp } from "../src/worker.ts";
+import { ELYSIUM_RPC, ELYSIUM_USDC } from "../src/elysium-tokens.ts";
+import { MULTICALL3 } from "../src/chain.ts";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, isAddress, multicall3Abi } from "viem";
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
 const HL = fixture("elysium-hl-xyz-2026-11-30.json");
@@ -159,4 +162,92 @@ test("the full board groups all 26 tokens under 16 tickers with one Hyperliquid 
   assert.equal(calls.hl, 1);
   assert.equal(calls.pools.length, 26);
   assert.deepEqual(all.find((v) => v.ticker === "NVDA")!.tokens.length, 4);
+});
+
+// ---- /v1/elysium/... through the real worker (no free tier bound, so calls run unmetered as in local dev) ----
+
+const HOLDER = "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136";
+const ENVDA = "0x9dAe1f59AA4A4b2352D7EA26e6d19455a380Eb82";
+// A fake Elysium node that answers Multicall3 aggregate3 like the real one: balanceOf per token from `balances`,
+// getEthBalance = 1 HYPE. `drop` makes that token's call fail inside the multicall (success: false).
+function elysiumApp(balances: Record<string, bigint>, opts: { drop?: string } = {}) {
+  const { f: market } = fakeFetch();
+  const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) !== ELYSIUM_RPC) return market(input, init);
+    const batch = JSON.parse(String(init?.body)) as { id: number; method: string; params: any[] }[];
+    return Response.json(batch.map((c) => {
+      assert.equal(c.method, "eth_call");
+      assert.equal(String(c.params[0].to).toLowerCase(), MULTICALL3.toLowerCase());
+      const { args } = decodeFunctionData({ abi: multicall3Abi, data: c.params[0].data });
+      const out = (args[0] as readonly { target: string; callData: `0x${string}` }[]).map(({ target, callData }) => {
+        const t = target.toLowerCase();
+        if (t === opts.drop?.toLowerCase()) return { success: false, returnData: "0x" as const };
+        const v = t === MULTICALL3.toLowerCase() ? 10n ** 18n : Object.entries(balances).find(([a]) => a.toLowerCase() === t)?.[1] ?? 0n;
+        assert.ok(callData.length > 10);
+        return { success: true, returnData: encodeAbiParameters([{ type: "uint256" }], [v]) };
+      });
+      return { jsonrpc: "2.0", id: c.id, result: encodeFunctionResult({ abi: multicall3Abi, functionName: "aggregate3", result: out }) };
+    }));
+  }) as typeof fetch;
+  const app = createApp({ fetch: f, now: () => 1_796_000_000_000 });
+  return async (path: string) => {
+    const res = await app(new Request("https://api.equito.pro" + path), {});
+    return { status: res.status, body: (await res.json()) as any };
+  };
+}
+
+test("elysium assets: the whole list, one ticker, unknown and malformed queries", async () => {
+  const get = elysiumApp({});
+  const all = await get("/v1/elysium/assets");
+  assert.equal(all.body.count, 26);
+  assert.equal(all.body.assets[0].issuerName, "xStocks");
+  assert.deepEqual((await get("/v1/elysium/assets/nvda")).body.assets.map((a: any) => a.symbol), ["wNVDAx", "EQNVDA", "eNVDA", "scNVDA"]);
+  assert.equal((await get("/v1/elysium/assets/TAPE")).status, 404);
+  assert.equal((await get("/v1/elysium/assets/%3Cx%3E")).status, 400);
+  assert.equal((await get("/v1/elysium/nope")).status, 404);
+});
+
+test("elysium prices and stats: perp mark, 24h change, premium per token, sorted board", async () => {
+  const get = elysiumApp({});
+  const p = (await get("/v1/elysium/prices/NVDA")).body;
+  assert.equal(p.perp.market, "xyz:NVDA");
+  assert.equal(p.perp.mark, 147.1);
+  assert.equal(typeof p.perp.change24hPct, "number");
+  assert.deepEqual(p.tokens.map((t: any) => [t.symbol, t.premiumPct]), [["wNVDAx", 0.551], ["EQNVDA", 0.367], ["scNVDA", 1.067], ["eNVDA", null]]);
+  const s = (await get("/v1/elysium/stats/wNVDAx")).body;
+  assert.equal(s.tokens.length, 1);
+  assert.equal(s.tokens[0].pools.length, 6);
+  const board = (await get("/v1/elysium/stats?sort=premium")).body;
+  assert.equal(board.count, 26);
+  const prem = board.rows.filter((r: any) => r.premiumPct !== null).map((r: any) => Math.abs(r.premiumPct));
+  assert.deepEqual(prem, [...prem].sort((a, b) => b - a));
+  assert.equal(typeof board.rows[0].pools, "number"); // a count, not the pool list
+  assert.equal((await get("/v1/elysium/stats?sort=volume")).status, 400);
+});
+
+test("elysium portfolio: pool price when there is a pool, perp mark when not, USDC counted, HYPE listed", async () => {
+  const get = elysiumApp({ "0x11265018bF2d5a99fb71EFaE73aD670203C1dF44": 2n * 10n ** 18n, [ENVDA]: 10n ** 18n, [ELYSIUM_USDC]: 5_000_000n });
+  const r = await get(`/v1/elysium/portfolio/${HOLDER}`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.holdings.map((h: any) => [h.symbol, h.balance, h.price, h.priceSource, h.valueUsd]), [
+    ["wNVDAx", 2, 147.91, "pool", 295.82],
+    ["eNVDA", 1, 147.1, "perp", 147.1],
+  ]);
+  assert.equal(r.body.usdc, 5);
+  assert.equal(r.body.hype, 1);
+  assert.equal(r.body.totalUsd, 447.92);
+  assert.equal((await get("/v1/elysium/portfolio/0x123")).status, 400);
+});
+
+test("elysium portfolio: a balance the node did not answer fails loudly instead of reading as zero", async () => {
+  const get = elysiumApp({ [ENVDA]: 10n ** 18n }, { drop: ENVDA });
+  const r = await get(`/v1/elysium/portfolio/${HOLDER}`);
+  assert.equal(r.status, 502);
+  assert.equal(r.body.error.code, "chain_unavailable");
+});
+
+test("elysium research maps a token to its company ticker (503 here: no SEC contact set)", async () => {
+  const get = elysiumApp({});
+  assert.equal((await get("/v1/elysium/research/wNVDAx")).body.error.code, "research_off");
+  assert.equal((await get("/v1/elysium/research/TAPE")).status, 404);
 });

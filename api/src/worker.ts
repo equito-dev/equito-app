@@ -16,6 +16,12 @@ import { Edgar, getResearch } from "./research.ts";
 import { getStatus } from "./status.ts";
 import { HOLDER_DISCOUNT_PCT, holderBalance } from "./holder.ts";
 import { claimDeposit, keyInfo, rotateKey } from "./deposits.ts";
+import { Hyperliquid } from "./hyperliquid.ts";
+import { ElysiumPools } from "./elysium-pools.ts";
+import type { Readers } from "./elysium.ts";
+import {
+  elysiumChain, elysiumTicker, getElysiumAsset, getElysiumPortfolio, getElysiumPrice, getElysiumStats, listElysiumAssets, listElysiumStats,
+} from "./elysium-routes.ts";
 
 export { FreeTier };
 
@@ -25,7 +31,7 @@ export { FreeTier };
 // ELYSIUM_RPC_URLS: comma list of private Elysium nodes for deposit claims; the public node is the last resort.
 export type Env = MeterEnv & { RPC_URLS?: string; RPC_URL?: string; DB?: D1Like; INGEST_KEY?: string; CONTACT_EMAIL?: string };
 
-type Ctx = { rh: Robinhood; chain: Chain; req: Request; url: URL; now: () => number; db?: D1Like; edgar: Edgar; contact?: string };
+type Ctx = { rh: Robinhood; chain: Chain; elysium: () => Chain; ely: Readers; req: Request; url: URL; now: () => number; db?: D1Like; edgar: Edgar; contact?: string };
 type Route = { units: number; run: (c: Ctx) => Promise<Response> };
 
 export const ENDPOINTS = [
@@ -49,6 +55,7 @@ function match(method: string, path: string): Route | null {
     return null;
   }
   if (method !== "GET") return null;
+  if (path.startsWith("/v1/elysium/")) return matchElysium(path.slice("/v1/elysium".length));
   if (path === "/v1/assets") return { units: 1, run: (c) => listAssets(c.rh) };
   if (path === "/v1/quote") return { units: 1, run: (c) => getQuote(c.rh, c.chain, c.url) };
   if (path === "/v1/corporate-actions") return { units: 1, run: (c) => getCorporateActions(c.rh, c.url) };
@@ -73,6 +80,20 @@ function match(method: string, path: string): Route | null {
     };
   }
   return null;
+}
+
+// GET /v1/elysium/... (path given without the prefix).
+function matchElysium(path: string): Route | null {
+  if (path === "/assets") return { units: 1, run: () => listElysiumAssets() };
+  if (path === "/stats") return { units: 1, run: (c) => listElysiumStats(c.url, c.ely) };
+  const m = path.match(/^\/(assets|prices|stats|portfolio|research)\/([^/]+)$/);
+  if (!m) return null;
+  const [, kind, v] = m;
+  if (kind === "assets") return { units: 1, run: () => getElysiumAsset(v) };
+  if (kind === "prices") return { units: 1, run: (c) => getElysiumPrice(v, c.ely) };
+  if (kind === "stats") return { units: 1, run: (c) => getElysiumStats(v, c.ely) };
+  if (kind === "portfolio") return { units: 1, run: (c) => getElysiumPortfolio(v, c.elysium(), c.ely) };
+  return { units: 1, run: (c) => getResearch(c.edgar, elysiumTicker(v), c.contact, c.url) };
 }
 
 // Turns ApiError into its JSON answer; anything else is a plain 500 with no detail.
@@ -106,6 +127,7 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
   // One registry client per isolate, so its cache is shared by every request this isolate serves.
   const rh = new Robinhood(deps.fetch, now);
   const edgar = new Edgar(deps.fetch, now);
+  const ely: Readers = { hl: new Hyperliquid(deps.fetch, now), pools: new ElysiumPools(deps.fetch, now), now };
   return async function handle(req: Request, env: Env): Promise<Response> {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(req.url);
@@ -157,7 +179,7 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
     const chain = new Chain(urls, deps.fetch);
     const cfg = holderConfig(env);
     const isHolder = cfg ? holderCheck(urls[0], cfg, deps.fetch) : undefined;
-    const ctx: Ctx = { rh, chain, req, url, now, db: env.DB, edgar, contact: env.CONTACT_EMAIL };
+    const ctx: Ctx = { rh, chain, elysium: () => elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), ely, req, url, now, db: env.DB, edgar, contact: env.CONTACT_EMAIL };
     return safe(() => meter(req, env, route.units, () => safe(() => route.run(ctx)), { fetch: deps.fetch, now, isHolder }, paidOnly));
   };
 }
