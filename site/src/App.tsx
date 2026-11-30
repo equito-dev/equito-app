@@ -9,6 +9,13 @@ import { FREE_CALLS_PER_DAY, callPrice } from '../../api/src/x402.ts'
 
 const DOCS = '/docs'
 const REPO = 'https://github.com/equito-dev/equito-app'
+const X_URL = 'https://x.com/equitopro'
+
+// Official marks from Simple Icons (public/logos), shown as icon-only links with a label for screen readers.
+const SOCIALS = [
+  { name: 'GitHub', href: REPO, logo: '/logos/github.svg' },
+  { name: 'X', href: X_URL, logo: '/logos/x.svg' },
+]
 
 // Pages, picked by path: / (home), /stats, /docs and /docs/*; anything else is the not-found page. Each known route
 // has its own HTML file in dist (vite.config.ts); every other path gets dist/404.html with a real 404 status.
@@ -89,9 +96,23 @@ function Nav({ home }: { home: boolean }) {
           <a href={DOCS} className="hover:text-ink">Docs</a>
           <a href="/stats" className="hover:text-ink">Stats</a>
         </nav>
-        <a href={DOCS} className="inline-flex items-center gap-2 rounded-lg bg-ink px-4 py-2 text-sm font-medium text-white hover:bg-black">
-          Get started <ArrowRight size={15} />
-        </a>
+        <div className="flex items-center gap-1">
+          {SOCIALS.map((s) => (
+            <a
+              key={s.name}
+              href={s.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="grid h-9 w-9 place-items-center rounded-lg opacity-70 hover:bg-ink/5 hover:opacity-100 focus-visible:opacity-100"
+            >
+              <img src={s.logo} alt="" width={18} height={18} className="h-[18px] w-[18px]" />
+              <span className="sr-only">Equito on {s.name}</span>
+            </a>
+          ))}
+          <a href={DOCS} className="ml-2 inline-flex items-center gap-2 rounded-lg bg-ink px-4 py-2 text-sm font-medium text-white hover:bg-black">
+            Get started <ArrowRight size={15} />
+          </a>
+        </div>
       </div>
     </header>
   )
