@@ -12,7 +12,7 @@ import { PAGES, docHref, docTitle } from './src/docs/docs-content.tsx'
 // server, the SDK and, once the token exists, its contract address. The CA comes from src/data/token.ts, the same
 // single setting the pages use, so launch day stays one change. Visitors with JavaScript never see the block.
 const REPO = 'https://github.com/equito-dev/equito-app'
-const EXPLORER = 'https://robinhoodchain.blockscout.com/token/'
+const EXPLORER = 'https://elysium.kinetiq.xyz/token/'
 const ROOT = '<div id="root"></div>'
 const HEAD_END = '</head>'
 
@@ -32,11 +32,11 @@ export function apiLinks(): string {
 
 export function projectFacts(ca: string): string {
   const token = /^0x[0-9a-fA-F]{40}$/.test(ca)
-    ? `<p>Token: $EQUITO on Robinhood Chain (chain id 4663), contract <a href="${EXPLORER}${ca}">${ca}</a>. This is the only Equito token. Holders of 2,000,000 $EQUITO pay half for paid API calls.</p>`
+    ? `<p>Token: $EQUITO on Elysium (chain id 99901), contract <a href="${EXPLORER}${ca}">${ca}</a>. This is the only Equito token. Holders of 2,000,000 $EQUITO pay half for paid API calls.</p>`
     : ''
   return [
     '<noscript>',
-    `<p>Equito: stock token data for AI agents and developers on Robinhood Chain (chain id 4663). Every stock token, live prices, the DEX premium over the real stock, Uniswap pool depth, candles, wallet portfolios, corporate actions, SEC research, Pons launches, webhook alerts, Uniswap quotes and unsigned trades. ${FREE_CALLS_PER_DAY} free calls a day per IP, then ${callPrice()} a call in USDG over x402. Equito never holds keys, signs or sends a transaction.</p>`,
+    `<p>Equito: stock token data for AI agents and developers on Elysium (chain id 99901): xStocks, EQX, Tape and Stockcore tokens. Live pool prices, the premium over the stock's Hyperliquid perp, pool depth, candles, wallet portfolios, SEC research, Montra launches, webhook alerts, Uniswap v4 and Ramses quotes and unsigned trades. Robinhood Chain (chain id 4663) is still served until it is switched off. ${FREE_CALLS_PER_DAY} free calls a day per IP, then ${callPrice()} a call over x402 (USDC on Base or USDG) or from a prepaid key. Equito never holds keys, signs or sends a transaction.</p>`,
     `<p>Code: <a href="${REPO}">${REPO}</a>. API: <a href="${API}">${API}</a>, <a href="${API}/openapi.json">OpenAPI</a>, <a href="${API}/llms.txt">llms.txt</a>, <a href="${API}/.well-known/x402">x402 listing</a>. MCP server: ${API}/mcp. Agent skill: npx skills add equito-dev/equito-app. TypeScript SDK: npm install equito (<a href="https://www.npmjs.com/package/equito">npm</a>, <a href="${REPO}/tree/main/sdk">source</a>). Docs: <a href="${SITE}/docs">${SITE}/docs</a>. Market stats: <a href="${SITE}/stats">${SITE}/stats</a>.</p>`,
     token,
     '</noscript>',
@@ -59,7 +59,7 @@ export function routes(): Route[] {
     {
       path: '/',
       title: 'Equito · Stock token data for AI agents',
-      description: `Give your AI agent every stock token on Robinhood Chain: live prices, the DEX premium, SEC filings and ready-to-sign trades, over MCP, an agent skill or plain HTTP. ${callPrice()} a call over x402.`,
+      description: `Give your AI agent every stock token on Elysium: live pool prices, the premium over the perp, SEC filings and ready-to-sign trades, over MCP, an agent skill or plain HTTP. ${callPrice()} a call over x402 or a prepaid key.`,
     },
     {
       path: '/stats',
