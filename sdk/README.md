@@ -39,14 +39,17 @@ const trade = await eq.buildTrade({ symbol: "NVDA", side: "buy", amount: "100", 
 | `research(symbol)` | SEC EDGAR: revenue, income, EPS, filings |
 | `markets({ hours, limit })` | New Pons launches, with reused-ticker counts |
 | `createAlert(...)`, `alert(id)`, `deleteAlert(id)` | 7-day webhook alerts |
-| `pricing()` | Price, free calls, payment terms |
+| `pricing()` | Price, free calls, payment rails, deposit address |
+| `claimKey(...)`, `rotateKey(...)`, `keyInfo()` | Prepaid key: claim from a deposit, replace, balance |
+| `elysium.*` | The same data for Elysium (see below) |
 
 Errors are `EquitoError` with the API's `status` and `code`. `eq.last.freeCallsLeft` tells how many free calls are
 left today.
 
 ## Paying
 
-50 calls a day per IP are free. After that each call costs $0.02 in USDG on Robinhood Chain over x402 ($0.04 for
+50 calls a day per IP are free. After that each call costs $0.02 in USDC on Base or USDG on Robinhood Chain over x402
+($0.04 for
 `buildTrade`). Hand the client a `pay` function and it signs and retries once for you:
 
 ```ts
@@ -59,8 +62,59 @@ const eq = new Equito({
 });
 ```
 
+A 402 lists every way to pay. USDC on Base (`eip155:8453`) comes first and is what the client signs by default.
+To pay with USDG on Robinhood Chain, say so with `network` (a list works too, tried in order):
+
+```ts
+const eq = new Equito({ pay, network: "eip155:4663" });
+```
+
+For full control pass `choose(accepts)` and return the offer you want. If none of your networks is offered, the call
+throws `EquitoError` with code `no_supported_offer` and nothing is paid. `requirements.amount` is in base units of
+`requirements.asset`, whichever token that is.
+
 Without `pay`, a paid call throws `EquitoError` with `status: 402` and the terms in `paymentRequired`.
 Equito never sees, holds or asks for your keys.
+
+### Prepaid key
+
+No signer needed. Send USDC on Elysium to the `deposit.sendTo` address from `pricing()`, sign
+`depositMessage(txHash)` with the wallet that sent it, and claim the key. Key calls are free to make and are charged
+from the balance. The balance never expires and is not refunded.
+
+```ts
+import { Equito, depositMessage } from "equito";
+
+const info = await new Equito().pricing(); // info.deposit.sendTo
+const signature = await wallet.signMessage({ message: depositMessage(txHash) });
+const { key } = await new Equito().claimKey({ txHash, signature }); // shown once, save it
+
+const eq = new Equito({ apiKey: key });
+await eq.keyInfo(); // { balanceUsd, calls, ... }; eq.last.balanceUsd after every call
+```
+
+A later deposit from the same wallet adds to the same key. Lost it? Sign `rotateMessage(Date.now())` and call
+`rotateKey({ timestamp, signature })`. The timestamp is unix milliseconds, within 10 minutes of now, and each one
+works once. The old key stops working. The client never logs your key.
+
+## Elysium
+
+Stock tokens on Elysium (xStocks, EQX, Tape, Stockcore), priced from their real pools against the Hyperliquid
+perp. Everything sits under `eq.elysium` with the same call prices. A query is a ticker (`NVDA`, every issuer), a
+token symbol (`wNVDAx`) or a token address.
+
+```ts
+const nvda = await eq.elysium.stats("NVDA"); // tokens by liquidity: priceUsd, premiumPct, pools
+
+const q = await eq.elysium.quote({ symbol: "wNVDAx", side: "buy", amount: "100" }); // spend 100 USDC
+const trade = await eq.elysium.buildTrade({ symbol: "wNVDAx", side: "buy", amount: "100", recipient: "0xYourWallet" });
+// trade.transactions: unsigned, send them in order from your wallet
+
+await eq.elysium.createAlert({ symbol: "wNVDAx", metric: "premium_pct", op: "above", value: 1, webhookUrl: "https://example.com/hooks/equito" });
+```
+
+Also `assets()`, `asset(query)`, `price(query)`, `stats({ sort })`, `history(symbol, { interval, days })`,
+`portfolio(address)`, `research(query)` and `launches({ hours, limit })`.
 
 ## Alerts
 
