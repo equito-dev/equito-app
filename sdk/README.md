@@ -1,47 +1,52 @@
 # equito
 
-Stock token data on Robinhood Chain in one small client: every token, live prices, the DEX premium over the real
-stock, Uniswap v3 pool depth, candles, wallet portfolios, corporate actions, SEC research, Pons launches, webhook
-alerts, real Uniswap quotes and unsigned trades. No dependencies. Node 18+, browsers, Deno, Bun, Workers.
+Stock token data on Elysium (chain 99901) in one small client. Covers the xStocks, EQX, Tape and Stockcore tokens:
+prices from their real pools, the premium over the Hyperliquid perp, pool depth, candles, wallet portfolios, SEC
+research, Montra launches, webhook alerts, real quotes and unsigned trades. No dependencies. Node 18+, browsers,
+Deno, Bun, Workers.
 
 ```bash
 npm install equito
 ```
+
+## Quick start
 
 ```ts
 import { Equito } from "equito";
 
 const eq = new Equito();
 
-const nvda = await eq.stats("NVDA");
-// { tokenPrice: 145.44, dexPrice: 145.45, premiumPct: 0.005, liquidityUsd: 2168488, pools: [...] }
+const nvda = await eq.elysium.stats("NVDA");
+// the Hyperliquid perp, then every NVDA token (wNVDAx, EQNVDA, eNVDA, ...) by liquidity:
+// priceUsd, premiumPct over the perp mark, liquidityUsd, volume24hUsd, pools
 
-const quote = await eq.quote({ symbol: "NVDA", side: "buy", amount: "100" });
-// spend 100 USDG: amountOut, effective price, priceImpactPct, vsTokenPricePct
+const quote = await eq.elysium.quote({ symbol: "wNVDAx", side: "buy", amount: "100" });
+// spend 100 USDC: amountOut, price, priceImpactPct, the pool and its hook contract
 
-const trade = await eq.buildTrade({ symbol: "NVDA", side: "buy", amount: "100", recipient: "0xYourWallet" });
-// trade.transactions: unsigned approve + swap. Sign and send them yourself, in order.
+const trade = await eq.elysium.buildTrade({ symbol: "wNVDAx", side: "buy", amount: "100", recipient: "0xYourWallet" });
+// trade.transactions: unsigned. Sign and send them yourself, in order.
 ```
+
+A query is a ticker (`NVDA`, every issuer), a token symbol (`wNVDAx`, case kept) or a token address. Calls that act
+on one token (`history`, `quote`, `buildTrade`, `createAlert`) take its exact symbol.
 
 ## Methods
 
 | Method | What it returns |
 |---|---|
-| `assets()`, `asset(symbol)` | Every stock token: contract, multiplier, status |
-| `price(symbol)` | Robinhood's token bid/ask and the real stock's quote |
-| `stats(symbol)` | Live DEX price vs Robinhood's price (premium), pools, supply, market cap |
-| `stats({ sort })` | Every token from the last collector run |
-| `history(symbol, { interval, days })` | 1h / 4h / 1d candles |
-| `quote({ symbol, side, amount })` | A real Uniswap v3 quote on the best pool |
-| `buildTrade({ symbol, side, amount, recipient, slippageBps })` | Unsigned approve + deadline-bound swap (2 calls) |
-| `portfolio(address)` | Every stock token a wallet holds, valued live |
-| `corporateActions(symbol?)` | Dividends and splits |
-| `research(symbol)` | SEC EDGAR: revenue, income, EPS, filings |
-| `markets({ hours, limit })` | New Pons launches, with reused-ticker counts |
-| `createAlert(...)`, `alert(id)`, `deleteAlert(id)` | 7-day webhook alerts |
+| `elysium.assets()`, `elysium.asset(query)` | Every listed token with its issuer, address, decimals and perp market |
+| `elysium.price(query)` | The Hyperliquid perp (mark, funding, open interest) and each token's pool price and premium |
+| `elysium.stats(query)` | One ticker or token live, with its real pools |
+| `elysium.stats({ sort })` | Every token in one list, sorted by liquidity, premium or symbol |
+| `elysium.history(symbol, { interval, days })` | 1h / 4h / 1d candles for one token, with the perp close |
+| `elysium.quote({ symbol, side, amount, with })` | A real Uniswap v4 / Ramses quote, paid in USDC (default) or HYPE |
+| `elysium.buildTrade({ symbol, side, amount, recipient, with, slippageBps })` | Unsigned, deadline-bound transactions (2 calls) |
+| `elysium.portfolio(address)` | Every listed token a wallet holds, valued live, plus USDC and HYPE |
+| `elysium.research(query)` | SEC EDGAR: revenue, income, EPS, filings |
+| `elysium.launches({ hours, limit })` | New Montra launches, with reused-ticker counts |
+| `elysium.createAlert(...)`, `alert(id)`, `deleteAlert(id)` | 7-day webhook alerts |
 | `pricing()` | Price, free calls, payment rails, deposit address |
 | `claimKey(...)`, `rotateKey(...)`, `keyInfo()` | Prepaid key: claim from a deposit, replace, balance |
-| `elysium.*` | The same data for Elysium (see below) |
 
 Errors are `EquitoError` with the API's `status` and `code`. `eq.last.freeCallsLeft` tells how many free calls are
 left today.
@@ -68,6 +73,8 @@ To pay with USDG on Robinhood Chain, say so with `network` (a list works too, tr
 ```ts
 const eq = new Equito({ pay, network: "eip155:4663" });
 ```
+
+Robinhood Chain is only a payment network. The data all comes from Elysium.
 
 For full control pass `choose(accepts)` and return the offer you want. If none of your networks is offered, the call
 throws `EquitoError` with code `no_supported_offer` and nothing is paid. `requirements.amount` is in base units of
@@ -97,31 +104,18 @@ A later deposit from the same wallet adds to the same key. Lost it? Sign `rotate
 `rotateKey({ timestamp, signature })`. The timestamp is unix milliseconds, within 10 minutes of now, and each one
 works once. The old key stops working. The client never logs your key.
 
-## Elysium
-
-Stock tokens on Elysium (xStocks, EQX, Tape, Stockcore), priced from their real pools against the Hyperliquid
-perp. Everything sits under `eq.elysium` with the same call prices. A query is a ticker (`NVDA`, every issuer), a
-token symbol (`wNVDAx`) or a token address.
-
-```ts
-const nvda = await eq.elysium.stats("NVDA"); // tokens by liquidity: priceUsd, premiumPct, pools
-
-const q = await eq.elysium.quote({ symbol: "wNVDAx", side: "buy", amount: "100" }); // spend 100 USDC
-const trade = await eq.elysium.buildTrade({ symbol: "wNVDAx", side: "buy", amount: "100", recipient: "0xYourWallet" });
-// trade.transactions: unsigned, send them in order from your wallet
-
-await eq.elysium.createAlert({ symbol: "wNVDAx", metric: "premium_pct", op: "above", value: 1, webhookUrl: "https://example.com/hooks/equito" });
-```
-
-Also `assets()`, `asset(query)`, `price(query)`, `stats({ sort })`, `history(symbol, { interval, days })`,
-`portfolio(address)`, `research(query)` and `launches({ hours, limit })`.
-
 ## Alerts
 
+An alert watches one token for 7 days. Metrics: `price_usd`, `perp_mark`, `premium_pct`, `liquidity_usd`.
+
 ```ts
-const { alert, webhookSecret } = await eq.createAlert({
-  symbol: "NVDA", metric: "premium_pct", op: "above", value: 1, webhookUrl: "https://example.com/hooks/equito",
+const { alert, webhookSecret } = await eq.elysium.createAlert({
+  symbol: "wNVDAx", metric: "premium_pct", op: "above", value: 1, webhookUrl: "https://example.com/hooks/equito",
 });
+// keep alert.id and webhookSecret: both are shown only once
+
+await eq.alert(alert.id);       // met, lastValue, fired, ...
+await eq.deleteAlert(alert.id); // stop it early
 ```
 
 Each webhook carries `equito-signature: t=<unix>,v1=<hex>`. Check it with the raw body:
@@ -130,6 +124,13 @@ Each webhook carries `equito-signature: t=<unix>,v1=<hex>`. Check it with the ra
 import { verifyWebhook } from "equito";
 const ok = await verifyWebhook(rawBody, request.headers.get("equito-signature")!, webhookSecret);
 ```
+
+## Changes in 0.2.0
+
+The Robinhood Chain data methods are gone from the top-level class: `assets`, `asset`, `price`, `stats`, `history`,
+`quote`, `buildTrade`, `portfolio`, `corporateActions`, `research`, `markets` and `createAlert`. The API stopped
+serving Robinhood Chain data, so those calls would only answer 410. Use the same calls under `eq.elysium`.
+Payment, prepaid keys, `alert(id)`, `deleteAlert(id)`, `pricing()` and `verifyWebhook` did not change.
 
 ## Links
 

@@ -1,10 +1,11 @@
-// Equito SDK: one small class over the Equito API (https://api.equito.pro). No dependencies, works in Node 18+,
-// browsers, Deno, Bun and Workers.
+// Equito SDK: one small class over the Equito API (https://api.equito.pro). Stock tokens on Elysium (chain 99901):
+// every listed token, prices from their real pools against the Hyperliquid perp, quotes and unsigned trades. No
+// dependencies, works in Node 18+, browsers, Deno, Bun and Workers.
 //
 //   import { Equito } from "equito";
 //   const eq = new Equito();
-//   const nvda = await eq.stats("NVDA");          // DEX price vs Robinhood's price, pools, supply
-//   const q = await eq.quote({ symbol: "NVDA", side: "buy", amount: "100" });
+//   const nvda = await eq.elysium.stats("NVDA");   // every NVDA token: pool price, premium over the perp, liquidity
+//   const q = await eq.elysium.quote({ symbol: "wNVDAx", side: "buy", amount: "100" });
 //
 // 50 calls a day per IP are free. After that a call answers 402 (x402 v2) with several ways to pay: USDC on Base
 // (eip155:8453, listed first) or USDG on Robinhood Chain (eip155:4663). Pass `pay` and the SDK signs and retries once
@@ -12,7 +13,7 @@
 // client library can build it). `network` picks the offer. Equito never sees or holds your keys.
 //
 // Or skip x402: deposit USDC on Elysium, claim a prepaid key with `claimKey`, and pass it as `apiKey`.
-// Elysium data lives under `eq.elysium` (eq.elysium.stats("NVDA")).
+// Robinhood Chain is only a payment network here; Equito no longer serves data for it (removed in 0.2.0).
 
 // Same value as API_URL in api/src/hosts.ts (a test keeps them equal). The published package cannot import it, so the
 // address is written here too; changing it means changing both and publishing a new version.
@@ -73,38 +74,7 @@ export type CallInfo = {
 };
 
 // ---- Response shapes (the fields most callers use; the API may add more) ----
-export type Asset = {
-  symbol: string; name: string; address: string | null; chainId: number; multiplier: number;
-  pendingMultiplier: number | null; pendingMultiplierAt: string | null; status: string | null; tradingCapabilities: unknown;
-};
-export type Price = {
-  symbol: string; name: string; address: string | null; multiplier: number;
-  /** null when Robinhood's bid/ask spread is wider than 5% (outside US market hours); priceNote says why. */
-  tokenPrice: number | null; spreadPct: number; priceNote?: string;
-  token: { bid: number; ask: number };
-  stock: { bid: number; ask: number; mid: number; dailyHigh: number | null; dailyLow: number | null; dailyVolume: number | null };
-  mintBurnUsdVolume: number | null; isTradingHalt: boolean; generatedAt: string | null;
-};
-export type Pool = { address: string; fee: number; feePct: number; dexPrice: number | null; tokenBalance: number; usdgBalance: number; liquidityUsd: number | null; activeLiquidity: string };
-export type Stats = {
-  symbol: string; name: string | null; address: string | null; supply: number | null; marketCapUsd?: number | null;
-  tokenPrice: number | null; dexPrice: number | null; premiumPct: number | null; liquidityUsd: number | null;
-  spreadPct?: number | null; priceNote?: string;
-  pools?: Pool[]; live?: boolean; updatedAt?: string;
-};
-export type StatsList = { count: number; updatedAt: string | null; tokens: Stats[] };
-export type Candle = { t: string; open: number; high: number; low: number; close: number; dexClose: number | null; liquidityUsd: number | null; points: number };
-export type History = { symbol: string; interval: string; days: number; count: number; candles: Candle[] };
-export type Quote = {
-  symbol: string; side: "buy" | "sell"; amountIn: string; amountOut: string; tokenIn: string; tokenOut: string;
-  price: number; pool: string; feePct: number; priceImpactPct: number | null; vsTokenPricePct: number | null; tokenPrice: number | null;
-  priceNote?: string;
-};
 export type UnsignedTx = { to: string; data: string; value: "0"; description: string };
-export type TradeBuild = { quote: Quote; recipient: string; slippageBps: number; amountOutMinimum: string; deadline: number; chainId: number; transactions: UnsignedTx[] };
-export type Holding = { symbol: string; name: string; address: string; balance: number; price: number | null; valueUsd: number | null };
-export type Portfolio = { address: string; holdings: Holding[]; usdg: number; totalUsd: number; tokensChecked: number };
-export type CorporateAction = { id: string | null; symbol: string; type: string | null; status: string | null; processDate: string | null; address: string | null; details: unknown };
 export type Figure = { value: number; periodEnd: string; form: string | null; fiscalYear: number | null } | null;
 export type Figures = Record<"revenue" | "netIncome" | "epsDiluted" | "totalAssets" | "totalLiabilities" | "cash" | "operatingCashFlow", Figure>;
 export type Research = {
@@ -112,11 +82,8 @@ export type Research = {
   sharesOutstanding: { value: number; asOf: string } | null; annual: Figures; quarter: Figures;
   filings: { form: string; filed: string | null; reportDate: string | null; description: string | null; url: string | null }[];
 };
-export type Launch = { token: string; symbol: string | null; name: string | null; pool: string; creator: string; createdAt: string; block: number; sameTickerInWindow: number | null; creatorLaunchesInWindow: number };
-export type Markets = { hours: number; total: number; updatedAt: string | null; launches: Launch[] };
-export type AlertMetric = "token_price" | "dex_price" | "premium_pct" | "liquidity_usd";
 export type Alert = {
-  id: string; symbol: string; metric: AlertMetric | ElysiumAlertMetric; op: "above" | "below"; value: number; webhookHost: string; createdAt: string; expiresAt: string;
+  id: string; symbol: string; metric: ElysiumAlertMetric; op: "above" | "below"; value: number; webhookHost: string; createdAt: string; expiresAt: string;
   met: boolean | null; lastValue: number | null; lastChecked: string | null; fired: number; lastFired: string | null; lastStatus: number | null;
 };
 export type Rail = { network: string; asset: string; symbol: string; decimals: number; facilitator: string };
@@ -200,7 +167,6 @@ export type ElysiumLaunches = { hours: number; total: number; updatedAt: string 
 export type ElysiumAlertMetric = "price_usd" | "perp_mark" | "premium_pct" | "liquidity_usd";
 
 const KEY = /^eq_[0-9a-f]{64}$/;
-const SYMBOL = /^[A-Za-z][A-Za-z0-9.\-]{0,11}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const ELYSIUM_QUERY = /^([A-Za-z][A-Za-z0-9.\-]{0,11}|0x[0-9a-fA-F]{40})$/;
 const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
@@ -276,72 +242,15 @@ export class Equito {
     return data as T;
   }
 
-  private sym(symbol: string): string {
-    if (!SYMBOL.test(symbol)) throw new TypeError(`Not a ticker: ${symbol}`);
-    return encodeURIComponent(symbol.toUpperCase());
-  }
-
-  /** Every stock token on Robinhood Chain. */
-  async assets(): Promise<Asset[]> {
-    return (await this.request<{ assets: Asset[] }>("GET", "/v1/assets")).assets;
-  }
-  asset(symbol: string): Promise<Asset> {
-    return this.request("GET", `/v1/assets/${this.sym(symbol)}`);
-  }
-  /** Robinhood's token bid/ask and the real stock's quote. */
-  price(symbol: string): Promise<Price> {
-    return this.request("GET", `/v1/prices/${this.sym(symbol)}`);
-  }
-  /** One token live (DEX price, premium, pools), or every token from the last collector run when no symbol is given. */
-  stats(symbol: string): Promise<Stats>;
-  stats(opts?: { sort?: "liquidity" | "premium" | "symbol" }): Promise<StatsList>;
-  stats(arg?: string | { sort?: "liquidity" | "premium" | "symbol" }): Promise<Stats | StatsList> {
-    if (typeof arg === "string") return this.request("GET", `/v1/stats/${this.sym(arg)}`);
-    return this.request("GET", `/v1/stats${arg?.sort ? `?sort=${arg.sort}` : ""}`);
-  }
-  history(symbol: string, opts: { interval?: "1h" | "4h" | "1d"; days?: number } = {}): Promise<History> {
-    const q = new URLSearchParams();
-    if (opts.interval) q.set("interval", opts.interval);
-    if (opts.days !== undefined) q.set("days", String(opts.days));
-    return this.request("GET", `/v1/history/${this.sym(symbol)}${[...q].length ? "?" + q : ""}`);
-  }
-  /** A real Uniswap v3 quote. amount: USDG to spend (buy) or tokens to sell (sell). */
-  quote(o: { symbol: string; side: "buy" | "sell"; amount: string | number }): Promise<Quote> {
-    const q = new URLSearchParams({ symbol: o.symbol.toUpperCase(), side: o.side, amount: String(o.amount) });
-    return this.request("GET", `/v1/quote?${q}`);
-  }
-  /** Unsigned approve + swap to send from your own wallet. Costs 2 calls. */
-  buildTrade(o: { symbol: string; side: "buy" | "sell"; amount: string | number; recipient: string; slippageBps?: number }): Promise<TradeBuild> {
-    if (!ADDRESS.test(o.recipient)) throw new TypeError("recipient must be an address: 0x + 40 hex");
-    return this.request("POST", "/v1/trade/build", { ...o, symbol: o.symbol.toUpperCase(), amount: String(o.amount) });
-  }
-  portfolio(address: string): Promise<Portfolio> {
-    if (!ADDRESS.test(address)) throw new TypeError("address must be 0x + 40 hex");
-    return this.request("GET", `/v1/portfolio/${address}`);
-  }
-  async corporateActions(symbol?: string): Promise<CorporateAction[]> {
-    return (await this.request<{ actions: CorporateAction[] }>("GET", `/v1/corporate-actions${symbol ? `?symbol=${this.sym(symbol)}` : ""}`)).actions;
-  }
-  research(symbol: string, opts: { filings?: number } = {}): Promise<Research> {
-    return this.request("GET", `/v1/research/${this.sym(symbol)}${opts.filings ? `?filings=${opts.filings}` : ""}`);
-  }
-  /** Newest Pons launches, each with how many launches in the window reuse its ticker. */
-  markets(opts: { hours?: number; limit?: number } = {}): Promise<Markets> {
-    const q = new URLSearchParams();
-    if (opts.hours !== undefined) q.set("hours", String(opts.hours));
-    if (opts.limit !== undefined) q.set("limit", String(opts.limit));
-    return this.request("GET", `/v1/markets${[...q].length ? "?" + q : ""}`);
-  }
-  /** A 7-day webhook alert. Keep the returned id and webhookSecret: they are shown only once. */
-  createAlert(o: { symbol: string; metric: AlertMetric; op: "above" | "below"; value: number; webhookUrl: string }): Promise<{ alert: Alert; webhookSecret: string }> {
-    return this.request("POST", "/v1/alerts", { ...o, symbol: o.symbol.toUpperCase() });
-  }
+  /** Reads an alert made with eq.elysium.createAlert. Free. */
   async alert(id: string): Promise<Alert> {
     return (await this.request<{ alert: Alert }>("GET", `/v1/alerts/${encodeURIComponent(id)}`)).alert;
   }
+  /** Stops an alert. Free. */
   async deleteAlert(id: string): Promise<void> {
     await this.request("DELETE", `/v1/alerts/${encodeURIComponent(id)}`);
   }
+  /** Price, free calls, payment rails and the deposit address for a prepaid key. Free. */
   pricing(): Promise<Pricing> {
     return this.request("GET", "/v1/pricing");
   }
@@ -375,7 +284,7 @@ export const rotateMessage = (timestamp: number): string => `Equito new key ${ti
 
 type Requester = <T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<T>;
 
-/** client.elysium: the same calls as the Robinhood Chain ones, for the stock tokens on Elysium. */
+/** client.elysium: the stock tokens on Elysium (xStocks, EQX, Tape, Stockcore), under /v1/elysium on the API. */
 export class ElysiumApi {
   private request: Requester;
   constructor(request: Requester) {
@@ -430,7 +339,7 @@ export class ElysiumApi {
     if (!ADDRESS.test(address)) throw new TypeError("address must be 0x + 40 hex");
     return this.request("GET", `/v1/elysium/portfolio/${address}`);
   }
-  /** SEC EDGAR facts for the company behind the token (same answer as research()). */
+  /** SEC EDGAR facts for the company behind the token: revenue, income, EPS, filings. */
   research(query: string, opts: { filings?: number } = {}): Promise<Research> {
     return this.request("GET", `/v1/elysium/research/${this.q(query)}${opts.filings ? `?filings=${opts.filings}` : ""}`);
   }
