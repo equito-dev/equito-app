@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decodeAbiParameters } from "viem";
 import { Chain } from "../src/chain.ts";
-import { POOL_MANAGER, poolKeyOf, v4SwapInput } from "../src/elysium-swap.ts";
+import { POOL_MANAGER, poolKeyOf, storedKeys, v4SwapInput } from "../src/elysium-swap.ts";
+import { fakeD1 } from "./fake-d1.ts";
 import { ELYSIUM_RPC, ELYSIUM_USDC } from "../src/elysium-tokens.ts";
 import { createApp } from "../src/worker.ts";
 
@@ -82,4 +83,27 @@ test("trade build refuses what it cannot route before touching the network", asy
   assert.equal(await post({ ...base, amount: "-1" }), "400 invalid_amount");
   assert.equal(await post({ ...base, recipient: "0x12" }), "400 invalid_recipient");
   assert.equal(await post({ ...base, slippageBps: 900 }), "400 invalid_slippage");
+});
+
+test("the pool-keys door stores only keys that hash to their pool id, and reads them back from D1", async () => {
+  const usdc = (await poolKeyOf(logsChain().chain, USDC_POOL))!;
+  const { d1, db } = fakeD1();
+  const stored = () => (db.prepare("SELECT COUNT(*) AS n FROM elysium_pool_keys").get() as any).n;
+  const KEY = "ingest-test-key-0123456789abcdef0123456789";
+  const app = createApp({ fetch: (async () => { throw new Error("no network in this test"); }) as typeof fetch });
+  const post = async (keys: unknown[]) => {
+    const res = await app(new Request("https://api.equito.pro/internal/elysium/pool-keys", { method: "POST", headers: { authorization: `Bearer ${KEY}` }, body: JSON.stringify({ keys }) }), { DB: d1, INGEST_KEY: KEY });
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  // A key under another pool's id (a wrong fee here) is refused, and so is the whole batch it came in.
+  const bad = await post([{ poolId: USDC_POOL, ...usdc }, { poolId: HYPE_POOL, ...usdc }]);
+  assert.equal(bad.body.error.code, "invalid_keys");
+  assert.equal(stored(), 0);
+  assert.deepEqual((await post([{ poolId: USDC_POOL, ...usdc }])).body, { ok: true, keys: 1 });
+  assert.equal(stored(), 1);
+  // Read back from D1. (Keys are hash-checked, so the per-isolate cache is shared with chain lookups; the row matters.)
+  const row = db.prepare("SELECT * FROM elysium_pool_keys").get() as any;
+  assert.deepEqual([row.currency0, row.fee, row.tick_spacing, row.hooks], [usdc.currency0, usdc.fee, usdc.tickSpacing, usdc.hooks]);
+  assert.deepEqual(await storedKeys(d1)(USDC_POOL), usdc);
+  assert.equal(await storedKeys(d1)("0x" + "ab".repeat(32)), null);
 });

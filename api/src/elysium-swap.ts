@@ -11,6 +11,7 @@ import type { Call, Chain } from "./chain.ts";
 import { ELYSIUM_CHAIN_ID, ELYSIUM_USDC, NATIVE_HYPE, tokensFor, type StockToken } from "./elysium-tokens.ts";
 import type { ElysiumPools, Pool } from "./elysium-pools.ts";
 import { ApiError, json } from "./http.ts";
+import type { D1Like } from "./store.ts";
 
 export const POOL_MANAGER = "0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1";
 export const V4_QUOTER = "0x379F556c5a748BD7Cc9baF0F7A344094Ac1814f5";
@@ -45,8 +46,32 @@ type Route =
   | { kind: "v4"; pool: Pool; key: PoolKey }
   | { kind: "ramses"; pool: Pool; tickSpacing: number };
 
+// Where the PoolKey behind a v4 pool id comes from: the chain's Initialize event (the collector, which can read logs) or
+// D1 (the Worker: the public node rate-limits Cloudflare and free Alchemy reads logs only 10 blocks at a time).
+export type KeyLookup = (poolId: string) => Promise<PoolKey | null>;
+
+// A v4 pool id is the hash of its PoolKey.
+export function poolIdOf(key: PoolKey): string {
+  return keccak256(encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint24" }, { type: "int24" }, { type: "address" }], [key.currency0 as `0x${string}`, key.currency1 as `0x${string}`, key.fee, key.tickSpacing, key.hooks as `0x${string}`]));
+}
+
 // PoolKeys never change once a pool exists, so they are kept for the life of the isolate.
 const keyCache = new Map<string, PoolKey>();
+
+// Keys the collector stored (POST /internal/elysium/pool-keys), checked against the id again on the way out.
+export function storedKeys(db: D1Like | undefined): KeyLookup {
+  return async (poolId) => {
+    const hit = keyCache.get(poolId.toLowerCase());
+    if (hit || !db) return hit ?? null;
+    const row = await db.prepare("SELECT * FROM elysium_pool_keys WHERE pool_id = ?").bind(poolId.toLowerCase())
+      .first<{ currency0: string; currency1: string; fee: number; tick_spacing: number; hooks: string }>();
+    if (!row) return null;
+    const key: PoolKey = { currency0: row.currency0, currency1: row.currency1, fee: row.fee, tickSpacing: row.tick_spacing, hooks: row.hooks };
+    if (!same(poolIdOf(key), poolId)) return null;
+    keyCache.set(poolId.toLowerCase(), key);
+    return key;
+  };
+}
 
 // The PoolKey behind a v4 poolId, from the PoolManager's Initialize event, checked by hashing it back to the id.
 export async function poolKeyOf(chain: Chain, poolId: string): Promise<PoolKey | null> {
@@ -57,8 +82,7 @@ export async function poolKeyOf(chain: Chain, poolId: string): Promise<PoolKey |
   if (!log) return null;
   const { args } = decodeEventLog({ abi: INIT_ABI, data: log.data, topics: log.topics });
   const key: PoolKey = { currency0: args.currency0, currency1: args.currency1, fee: args.fee, tickSpacing: args.tickSpacing, hooks: args.hooks };
-  const id = keccak256(encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint24" }, { type: "int24" }, { type: "address" }], [key.currency0 as `0x${string}`, key.currency1 as `0x${string}`, key.fee, key.tickSpacing, key.hooks as `0x${string}`]));
-  if (!same(id, poolId)) return null;
+  if (!same(poolIdOf(key), poolId)) return null;
   keyCache.set(poolId.toLowerCase(), key);
   return key;
 }
@@ -83,11 +107,11 @@ function parseTrade(input: Record<string, unknown>) {
 }
 
 // The pools that can fill this trade, with what each needs to be swapped.
-async function routes(chain: Chain, token: StockToken, pay: Pay, pools: Pool[]): Promise<Route[]> {
+async function routes(chain: Chain, keyOf: KeyLookup, token: StockToken, pay: Pay, pools: Pool[]): Promise<Route[]> {
   const v4 = pools.filter((p) => p.dex.startsWith("uniswap v4") && p.quote === pay);
   const ramses = pay === "USDC" ? pools.filter((p) => p.dex.startsWith("ramses") && p.quote === "USDC") : [];
   const payToken = pay === "USDC" ? ELYSIUM_USDC : NATIVE_HYPE;
-  const keys = await Promise.all(v4.map((p) => poolKeyOf(chain, p.pair)));
+  const keys = await Promise.all(v4.map((p) => keyOf(p.pair)));
   const out: Route[] = [];
   v4.forEach((pool, i) => {
     const key = keys[i];
@@ -118,10 +142,10 @@ function quoteCall(r: Route, tokenIn: string, tokenOut: string, amountIn: bigint
 
 const outOf = (a: unknown): bigint | null => (Array.isArray(a) && typeof a[0] === "bigint" && a[0] > 0n ? a[0] : null);
 
-export async function quoteElysium(chain: Chain, poolsReader: ElysiumPools, input: Record<string, unknown>) {
+export async function quoteElysium(chain: Chain, poolsReader: ElysiumPools, keyOf: KeyLookup, input: Record<string, unknown>) {
   const t = parseTrade(input);
   const { pools } = await poolsReader.of(t.token.address);
-  const candidates = await routes(chain, t.token, t.pay, pools);
+  const candidates = await routes(chain, keyOf, t.token, t.pay, pools);
   if (candidates.length === 0) throw new ApiError(404, "no_pool", `${t.token.symbol} has no Uniswap v4 or Ramses pool with ${t.pay} that Equito can route through.`);
   const buying = t.side === "buy";
   const payToken = t.pay === "USDC" ? ELYSIUM_USDC : NATIVE_HYPE;
@@ -170,9 +194,9 @@ export async function quoteElysium(chain: Chain, poolsReader: ElysiumPools, inpu
   };
 }
 
-export async function getElysiumQuote(chain: Chain, pools: ElysiumPools, url: URL): Promise<Response> {
+export async function getElysiumQuote(chain: Chain, pools: ElysiumPools, keyOf: KeyLookup, url: URL): Promise<Response> {
   const p = url.searchParams;
-  return json(200, (await quoteElysium(chain, pools, { symbol: p.get("symbol"), side: p.get("side"), amount: p.get("amount"), with: p.get("with") ?? undefined })).body);
+  return json(200, (await quoteElysium(chain, pools, keyOf, { symbol: p.get("symbol"), side: p.get("side"), amount: p.get("amount"), with: p.get("with") ?? undefined })).body);
 }
 
 export type UnsignedTx = { to: string; data: string; value: string; description: string };
@@ -193,7 +217,7 @@ export function v4SwapInput(key: PoolKey, zeroForOne: boolean, amountIn: bigint,
   return encodeAbiParameters([{ type: "bytes" }, { type: "bytes[]" }], ["0x060c0e", [swap, settle, take]]);
 }
 
-export async function postElysiumTradeBuild(chain: Chain, pools: ElysiumPools, req: Request, now: () => number): Promise<Response> {
+export async function postElysiumTradeBuild(chain: Chain, pools: ElysiumPools, keyOf: KeyLookup, req: Request, now: () => number): Promise<Response> {
   const text = await req.text();
   if (text.length > 4096) throw new ApiError(413, "body_too_large", "Send a small JSON body.");
   let input: Record<string, unknown>;
@@ -207,7 +231,7 @@ export async function postElysiumTradeBuild(chain: Chain, pools: ElysiumPools, r
   const slippageBps = input.slippageBps === undefined ? 50 : Number(input.slippageBps);
   if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 500) throw new ApiError(400, "invalid_slippage", "slippageBps must be a whole number from 1 to 500 (0.01% to 5%).");
 
-  const q = await quoteElysium(chain, pools, input);
+  const q = await quoteElysium(chain, pools, keyOf, input);
   const amountOutMinimum = (q.amountOut * BigInt(10_000 - slippageBps)) / 10_000n;
   const deadline = Math.floor(now() / 1000) + 600;
   const inLabel = `${q.body.amountIn} ${q.body.tokenIn}`;

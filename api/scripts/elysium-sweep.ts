@@ -1,10 +1,10 @@
 // Live sweep of every listed Elysium stock token: pool price, liquidity, premium vs the Hyperliquid xyz perp.
 // Run before shipping any change to the token list or the pool filter: node scripts/elysium-sweep.ts
 import { allStocks } from "../src/elysium.ts";
-import { ElysiumPools } from "../src/elysium-pools.ts";
+import { ElysiumPools, dexscreenerPairs } from "../src/elysium-pools.ts";
 import { Hyperliquid } from "../src/hyperliquid.ts";
 
-const all = await allStocks({ hl: new Hyperliquid(fetch), pools: new ElysiumPools(fetch) });
+const all = await allStocks({ hl: new Hyperliquid(fetch), pools: new ElysiumPools({ source: dexscreenerPairs(fetch) }) });
 const fmt = (n: number | null, d = 2) => (n === null ? "-" : n.toLocaleString("en-US", { maximumFractionDigits: d }));
 const tokens = all.flatMap((v) => v.tokens);
 let liq = 0;

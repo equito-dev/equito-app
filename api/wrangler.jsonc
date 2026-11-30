@@ -31,8 +31,9 @@
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
-  // Every 10 minutes: Elysium snapshot (elysium_stats, elysium_points) and the Elysium alerts. See src/elysium-store.ts.
-  "triggers": { "crons": ["*/10 * * * *"] },
+  // No cron: DexScreener and the public Elysium node refuse Cloudflare Workers, so the GitHub collector feeds Elysium
+  // (POST /internal/elysium/...). The empty list removes the 10-minute schedule an earlier deploy created.
+  "triggers": { "crons": [] },
   "vars": {},
 
   // Market data from the collector (.github/workflows/collector.yml). Schema: migrations/*.sql

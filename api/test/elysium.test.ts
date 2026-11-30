@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ISSUERS, STOCK_TOKENS, tickers, tokenByAddress, tokensFor } from "../src/elysium-tokens.ts";
 import { Hyperliquid, HL_INFO, parsePerps } from "../src/hyperliquid.ts";
-import { ElysiumPools, trustedPools } from "../src/elysium-pools.ts";
+import { ElysiumPools, dexscreenerPairs, trustedPools } from "../src/elysium-pools.ts";
 import { allStocks, stockView } from "../src/elysium.ts";
 import { createApp } from "../src/worker.ts";
 import { ELYSIUM_RPC, ELYSIUM_USDC } from "../src/elysium-tokens.ts";
 import { MULTICALL3 } from "../src/chain.ts";
+import { fakeD1, seedPairs } from "./fake-d1.ts";
 import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, isAddress, multicall3Abi } from "viem";
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
@@ -39,7 +40,7 @@ function fakeFetch(opts: { hlDown?: boolean; poolsDown?: string[] } = {}) {
   }) as typeof fetch;
   return { f, calls };
 }
-const readers = (f: typeof fetch, now = () => 1_796_000_000_000) => ({ hl: new Hyperliquid(f, now), pools: new ElysiumPools(f, now), now });
+const readers = (f: typeof fetch, now = () => 1_796_000_000_000) => ({ hl: new Hyperliquid(f, now), pools: new ElysiumPools({ source: dexscreenerPairs(f), now }), now });
 
 test("the registry: 26 tokens, valid checksummed addresses, no duplicates, every perp is an xyz market", () => {
   assert.equal(STOCK_TOKENS.length, 26);
@@ -165,14 +166,16 @@ test("the full board groups all 26 tokens under 16 tickers with one Hyperliquid 
 });
 
 // ---- /v1/elysium/... through the real worker (no free tier bound, so calls run unmetered as in local dev) ----
+// The Worker reads pools from D1 (what the collector stored), never from DexScreener: its fetch refuses that address.
 
 const HOLDER = "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136";
 const ENVDA = "0x9dAe1f59AA4A4b2352D7EA26e6d19455a380Eb82";
 // A fake Elysium node that answers Multicall3 aggregate3 like the real one: balanceOf per token from `balances`,
 // getEthBalance = 1 HYPE. `drop` makes that token's call fail inside the multicall (success: false).
-function elysiumApp(balances: Record<string, bigint>, opts: { drop?: string } = {}) {
+function elysiumApp(balances: Record<string, bigint>, opts: { drop?: string; pairsAt?: number } = {}) {
   const { f: market } = fakeFetch();
   const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("dexscreener")) throw new Error("the Worker must not call DexScreener");
     if (String(input) !== ELYSIUM_RPC) return market(input, init);
     const batch = JSON.parse(String(init?.body)) as { id: number; method: string; params: any[] }[];
     return Response.json(batch.map((c) => {
@@ -190,8 +193,10 @@ function elysiumApp(balances: Record<string, bigint>, opts: { drop?: string } = 
     }));
   }) as typeof fetch;
   const app = createApp({ fetch: f, now: () => 1_796_000_000_000 });
+  const { d1, db } = fakeD1();
+  seedPairs(db, PAIRS, opts.pairsAt ?? 1_796_000_000_000 - 60_000);
   return async (path: string) => {
-    const res = await app(new Request("https://api.equito.pro" + path), {});
+    const res = await app(new Request("https://api.equito.pro" + path), { DB: d1 });
     return { status: res.status, body: (await res.json()) as any };
   };
 }
@@ -250,4 +255,12 @@ test("elysium research maps a token to its company ticker (503 here: no SEC cont
   const get = elysiumApp({});
   assert.equal((await get("/v1/elysium/research/wNVDAx")).body.error.code, "research_off");
   assert.equal((await get("/v1/elysium/research/TAPE")).status, 404);
+});
+
+test("stored pool answers older than 3 hours are not served as current prices", async () => {
+  const get = elysiumApp({}, { pairsAt: 1_796_000_000_000 - 3 * 3600_000 - 1 });
+  const s = (await get("/v1/elysium/stats/wNVDAx")).body;
+  assert.deepEqual(s.unavailable, ["pools:wNVDAx"]);
+  assert.equal(s.tokens[0].priceUsd, null);
+  assert.equal(s.perp.mark, 147.1); // Hyperliquid is still read live
 });

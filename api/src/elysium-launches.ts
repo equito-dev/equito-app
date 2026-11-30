@@ -1,12 +1,14 @@
 // Montra launches on Elysium (GET /v1/elysium/launches), the Elysium counterpart of /v1/markets. Montra has no bonding
-// curve: its factory puts each new token straight into a Uniswap v4 pool and emits TokenLaunched. The Worker's cron reads
-// those events from a block cursor (eth_getLogs answers carry blockTimestamp on Elysium, so no block lookups), names the
-// tokens with one multicall, and keeps 8 days of launches. Measured 2026-11-30: about 860 launches per 100,000 blocks
-// (~3 hours at ~110 ms a block), so a 10-minute run stores ~50 rows; with the prune that is under 1M D1 writes a month.
+// curve: its factory puts each new token straight into a Uniswap v4 pool and emits TokenLaunched. The GitHub collector
+// reads those events after the stored block cursor (`readMontra`; eth_getLogs answers carry blockTimestamp on Elysium,
+// so no block lookups), names the tokens with one multicall and posts them to /internal/elysium/launches, which stores
+// them and keeps 8 days (`storeLaunches`). The Worker cannot read the logs itself: the public node rate-limits
+// Cloudflare. Measured 2026-11-30: about 860 launches per 100,000 blocks (~3 hours at ~110 ms a block); with the prune
+// that is under 1M D1 writes a month.
 import { decodeEventLog, erc20Abi, formatUnits, parseAbi } from "viem";
 import type { Call, Chain } from "./chain.ts";
 import { ApiError, json } from "./http.ts";
-import type { D1Like } from "./store.ts";
+import { ingestDb, type D1Like } from "./store.ts";
 
 export const MONTRA_FACTORY = "0x38D3ef3A06D18fA3286Fb5dEAfe611be725fcD15";
 export const TOKEN_LAUNCHED = "0x4961817ce3ab7655aeb0a1693c07f08a5b793c56901461b33bb3753758244c6f";
@@ -56,15 +58,21 @@ async function multicallChunks(chain: Chain, list: Call[]): Promise<(unknown | n
   return out;
 }
 
-// One cron step: the launches after the cursor, up to SPAN blocks. A failed read throws and leaves the cursor where it
-// was, so the next run reads the same blocks again; a run behind by more than SPAN catches up SPAN blocks at a time.
-export async function scanMontra(db: D1Like, chain: Chain, now: () => number) {
+// One launch as the collector sends it and the database keeps it.
+export type LaunchRecord = {
+  token: string; poolId: string; creator: string; quote: string; quoteSymbol: string | null; block: number; createdAt: number; tx: string;
+  symbol: string | null; name: string | null; firstBuyIn: number | null; firstBuySupplyPct: number | null; feeLocked: boolean;
+};
+
+// The launches after `cursor` (the last block already stored; null on the first run, which starts ~3 hours back), up
+// to SPAN blocks. A failed read throws, so nothing is posted and the next run reads the same blocks again; a run behind
+// by more than SPAN catches up SPAN blocks at a time.
+export async function readMontra(chain: Chain, cursor: number | null): Promise<{ from: number; to: number; behind: number; launches: LaunchRecord[] }> {
   const [headHex] = await chain.rpc([{ method: "eth_blockNumber", params: [] }]);
   if (typeof headHex !== "string") throw new Error("Elysium head block unavailable");
   const head = parseInt(headHex, 16) - LAG;
-  const cursor = await db.prepare("SELECT block FROM elysium_cursors WHERE name = 'montra'").first<{ block: number }>();
-  const from = cursor ? cursor.block + 1 : head - SPAN + 1; // the first run starts ~3 hours back
-  if (from > head) return { from, to: head, launches: 0, behind: 0 };
+  const from = cursor !== null ? cursor + 1 : head - SPAN + 1;
+  if (from > head) return { from, to: head, behind: 0, launches: [] };
   const to = Math.min(head, from + SPAN - 1);
   const [logs] = await chain.rpc([{ method: "eth_getLogs", params: [{ address: MONTRA_FACTORY, fromBlock: hex(from), toBlock: hex(to), topics: [TOKEN_LAUNCHED] }] }]);
   if (!Array.isArray(logs)) throw new Error("Montra launch logs unavailable");
@@ -97,23 +105,84 @@ export async function scanMontra(db: D1Like, chain: Chain, now: () => number) {
     quoteInfo.set(q, { symbol: cleanText(quoteAnswers[i * 2]), decimals: typeof decimals === "number" ? decimals : null });
   });
 
+  const records = launches.map((l, i): LaunchRecord => {
+    const q = quoteInfo.get(l.quote)!;
+    return {
+      token: l.token, poolId: l.poolId, creator: l.creator, quote: l.quote, quoteSymbol: q.symbol, block: l.block, createdAt: l.ts!, tx: l.tx,
+      symbol: cleanText(tokenAnswers[i * 2]), name: cleanText(tokenAnswers[i * 2 + 1]),
+      firstBuyIn: q.decimals === null ? null : Number(formatUnits(l.firstBuyIn, q.decimals)),
+      firstBuySupplyPct: l.supply > 0n ? Number((l.firstBuyOut * 1_000_000n) / l.supply) / 10_000 : null,
+      feeLocked: l.feeLocked,
+    };
+  });
+  return { from, to, behind: head - to, launches: records };
+}
+
+// Stores one read: the launches (a token already stored is left as it was), the cursor, and the 8-day prune.
+export async function storeLaunches(db: D1Like, to: number, launches: LaunchRecord[], now: () => number) {
   const seen = now();
   const insert = db.prepare(
     `INSERT OR IGNORE INTO elysium_launches (token, pool_id, creator, quote, quote_symbol, block, created_at, tx, symbol, name, first_buy_in, first_buy_supply_pct, fee_locked, seen_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  const rows = launches.map((l, i) => {
-    const q = quoteInfo.get(l.quote)!;
-    const firstBuyIn = q.decimals === null ? null : Number(formatUnits(l.firstBuyIn, q.decimals));
-    const supplyPct = l.supply > 0n ? Number((l.firstBuyOut * 1_000_000n) / l.supply) / 10_000 : null;
-    return insert.bind(l.token, l.poolId, l.creator, l.quote, q.symbol, l.block, l.ts, l.tx, cleanText(tokenAnswers[i * 2]), cleanText(tokenAnswers[i * 2 + 1]), firstBuyIn, supplyPct, l.feeLocked ? 1 : 0, seen);
-  });
   await db.batch([
-    ...rows,
+    ...launches.map((l) =>
+      insert.bind(l.token, l.poolId, l.creator, l.quote, l.quoteSymbol, l.block, l.createdAt, l.tx, l.symbol, l.name, l.firstBuyIn, l.firstBuySupplyPct, l.feeLocked ? 1 : 0, seen),
+    ),
     db.prepare("INSERT INTO elysium_cursors (name, block, updated_at) VALUES ('montra', ?, ?) ON CONFLICT(name) DO UPDATE SET block = excluded.block, updated_at = excluded.updated_at").bind(to, seen),
     db.prepare("DELETE FROM elysium_launches WHERE created_at < ?").bind(seen - KEEP_MS),
   ]);
-  return { from, to, launches: launches.length, behind: head - to };
+}
+
+// ---- The collector's doors, guarded by INGEST_KEY like /internal/launches ----
+
+// GET /internal/elysium/cursor: the last Montra block stored, so the collector reads only what follows.
+export async function getElysiumCursor(db: D1Like | undefined, ingestKey: string | undefined, req: Request): Promise<Response> {
+  const d1 = ingestDb(db, ingestKey, req);
+  const row = await d1.prepare("SELECT block FROM elysium_cursors WHERE name = 'montra'").first<{ block: number }>();
+  return json(200, { lastBlock: row?.block ?? null });
+}
+
+const ADDR = /^0x[0-9a-f]{40}$/;
+const HASH = /^0x[0-9a-f]{64}$/;
+const text = (v: unknown) => (v === null ? null : typeof v === "string" && v.length > 0 && v.length <= 64 ? v : undefined);
+const num = (v: unknown) => (v === null ? null : typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+
+// One record as sent, checked field by field; anything off and the record is dropped, never guessed.
+function launchRecord(v: unknown): LaunchRecord | null {
+  const l = (v ?? {}) as Record<string, unknown>;
+  const [symbol, name, quoteSymbol, firstBuyIn, firstBuySupplyPct] = [text(l.symbol), text(l.name), text(l.quoteSymbol), num(l.firstBuyIn), num(l.firstBuySupplyPct)];
+  const ok =
+    [l.token, l.creator, l.quote].every((a) => typeof a === "string" && ADDR.test(a)) &&
+    [l.poolId, l.tx].every((h) => typeof h === "string" && HASH.test(h)) &&
+    Number.isSafeInteger(l.block) && Number.isSafeInteger(l.createdAt) && typeof l.feeLocked === "boolean" &&
+    [symbol, name, quoteSymbol, firstBuyIn, firstBuySupplyPct].every((x) => x !== undefined);
+  if (!ok) return null;
+  return {
+    token: l.token as string, poolId: l.poolId as string, creator: l.creator as string, quote: l.quote as string, quoteSymbol: quoteSymbol!,
+    block: l.block as number, createdAt: l.createdAt as number, tx: l.tx as string, symbol: symbol!, name: name!,
+    firstBuyIn: firstBuyIn!, firstBuySupplyPct: firstBuySupplyPct!, feeLocked: l.feeLocked as boolean,
+  };
+}
+
+// POST /internal/elysium/launches {to, launches: [...]}: one read of the collector, stored with the cursor moved to `to`.
+export async function postElysiumLaunches(db: D1Like | undefined, ingestKey: string | undefined, req: Request, now: () => number): Promise<Response> {
+  const d1 = ingestDb(db, ingestKey, req);
+  const raw = await req.text();
+  if (raw.length > 2_000_000) throw new ApiError(413, "body_too_large", "Send at most about 2 MB per read.");
+  let body: { to?: unknown; launches?: unknown };
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    throw new ApiError(400, "invalid_json", "Send JSON: { to, launches: [...] }.");
+  }
+  if (!Number.isSafeInteger(body.to) || (body.to as number) <= 0) throw new ApiError(400, "invalid_to", "to must be the last block read.");
+  if (!Array.isArray(body.launches) || body.launches.length > 5000) throw new ApiError(400, "invalid_launches", "Send 0 to 5,000 launches.");
+  const launches = body.launches.map(launchRecord);
+  const bad = launches.filter((l) => l === null).length;
+  if (bad) throw new ApiError(400, "invalid_launches", `${bad} launches are not in the expected shape; nothing was stored.`);
+  await storeLaunches(d1, body.to as number, launches as LaunchRecord[], now);
+  return json(200, { ok: true, launches: launches.length, to: body.to });
 }
 
 type LaunchRow = {
@@ -162,6 +231,6 @@ export async function getElysiumLaunches(db: D1Like | undefined, url: URL, now: 
       sameTickerInWindow: r.symbol ? r.same_ticker : null,
       creatorLaunchesInWindow: r.by_creator,
     })),
-    source: "Montra factory TokenLaunched events on Elysium, read every 10 minutes",
+    source: "Montra factory TokenLaunched events on Elysium, read by the collector about every 15 minutes",
   });
 }

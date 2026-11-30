@@ -1,12 +1,15 @@
-// Elysium market history. The Worker's cron (wrangler.jsonc "triggers", every 10 minutes) reads every listed token once
-// (1 Hyperliquid call + 26 DexScreener calls, all cached), stores the latest numbers and one point per token, then checks
-// the Elysium alerts. D1 cost: about 52 rows a run, ~225K writes a month. A run where Hyperliquid or a pool read failed
-// still stores what it got; the missing fields stay null rather than being guessed.
+// Elysium market history. Each GitHub collector run (every 15 minutes, often later) posts every listed token's
+// DexScreener answer to /internal/elysium/pairs; the Worker then reads Hyperliquid itself, stores the latest numbers
+// and one point per token, and checks the Elysium alerts. D1 cost: about 78 rows a run, under 250K writes a month. A
+// run where Hyperliquid or a pool read failed still stores what it got; the missing fields stay null rather than
+// being guessed.
 import { checkAlerts } from "./alerts.ts";
 import { allStocks, type Readers } from "./elysium.ts";
+import { ElysiumPools, trustedPools } from "./elysium-pools.ts";
+import { poolIdOf, type PoolKey } from "./elysium-swap.ts";
 import { ISSUERS, tokensFor } from "./elysium-tokens.ts";
 import { ApiError, json } from "./http.ts";
-import { historyWindow, hourlySpark, toCandles, type D1Like } from "./store.ts";
+import { historyWindow, hourlySpark, ingestDb, toCandles, type D1Like } from "./store.ts";
 
 export async function snapshotElysium(db: D1Like, r: Readers, f: typeof fetch, now: () => number) {
   const ts = now();
@@ -44,7 +47,7 @@ export async function getElysiumHistory(db: D1Like | undefined, raw: string, url
     .bind(token.symbol, from)
     .all<{ ts: number; price_usd: number | null; perp_mark: number | null; liquidity_usd: number | null }>();
   const candles = toCandles(results, step, (p) => p.price_usd, (p) => ({ perpClose: p.perp_mark, liquidityUsd: p.liquidity_usd }));
-  return json(200, { symbol: token.symbol, ticker: token.ticker, interval, days, count: candles.length, candles, source: "equito cron every 10 minutes (deepest trusted pool, Hyperliquid xyz perp)" });
+  return json(200, { symbol: token.symbol, ticker: token.ticker, interval, days, count: candles.length, candles, source: "equito collector about every 15 minutes (deepest trusted pool, Hyperliquid xyz perp)" });
 }
 
 // Alerts take one token's own symbol exactly as listed (wNVDAx), never a ticker: a ticker can mean several tokens.
@@ -53,7 +56,7 @@ export async function elysiumAlertSymbol(s: string): Promise<boolean> {
 }
 
 // GET /public/elysium-board: the website's market table and ticker tape. Free, not metered, cached 5 minutes. The deepest
-// Elysium tokens that have a pool price, from the last cron run, each with up to 24 hourly prices for a sparkline. One
+// Elysium tokens that have a pool price, from the last collector run, each with up to 24 hourly prices for a sparkline. One
 // read for the site, so visitors never spend their own free calls on it.
 export async function getElysiumBoard(db: D1Like | undefined, now: () => number): Promise<Response> {
   if (!db) throw new ApiError(503, "data_off", "Market data is not set up on this server.");
@@ -94,4 +97,79 @@ export async function getElysiumBoard(db: D1Like | undefined, now: () => number)
     },
     { "cache-control": "public, max-age=300" },
   );
+}
+
+// ---- The collector's doors for Elysium pools, guarded by INGEST_KEY ----
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const POOL_ID = /^0x[0-9a-fA-F]{64}$/;
+
+// POST /internal/elysium/pairs {pairs: {tokenAddress: <DexScreener token-pairs answer>}}: stores each listed token's
+// raw answer (the Worker's pool readers use it for 3 hours), then runs the snapshot (stats, history points, alerts) on
+// exactly these answers. Answers the v4 pool ids whose PoolKey is not stored yet, for the collector to resolve.
+export async function postElysiumPairs(db: D1Like | undefined, ingestKey: string | undefined, req: Request, r: Readers, f: typeof fetch, now: () => number): Promise<Response> {
+  const d1 = ingestDb(db, ingestKey, req);
+  const raw = await req.text();
+  if (raw.length > 4_000_000) throw new ApiError(413, "body_too_large", "Send at most about 4 MB per run.");
+  let body: { pairs?: unknown };
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    throw new ApiError(400, "invalid_json", "Send JSON: { pairs: { tokenAddress: answer } }.");
+  }
+  const posted = body.pairs && typeof body.pairs === "object" ? Object.entries(body.pairs as Record<string, unknown>) : [];
+  const listed = posted.filter(([addr, answer]) => ADDRESS.test(addr) && tokensFor(addr).length === 1 && Array.isArray(answer));
+  if (listed.length === 0) throw new ApiError(400, "invalid_pairs", "Send at least one listed token's DexScreener answer.");
+  const ts = now();
+  const answers = new Map(listed.map(([addr, answer]) => [addr.toLowerCase(), answer]));
+  const store = d1.prepare(
+    "INSERT INTO elysium_pairs (token, body, fetched_at) VALUES (?, ?, ?) ON CONFLICT(token) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at",
+  );
+  await d1.batch([...answers].map(([addr, answer]) => store.bind(addr, JSON.stringify(answer), ts)));
+
+  // The snapshot reads these answers directly; a token not posted this run counts as unavailable, as before.
+  const pools = new ElysiumPools({
+    source: async (token) => {
+      const answer = answers.get(token.toLowerCase());
+      if (answer === undefined) throw new ApiError(502, "upstream_unavailable", "Not collected this run.");
+      return answer;
+    },
+    now,
+  });
+  const snapshot = await snapshotElysium(d1, { ...r, pools }, f, now);
+
+  const v4 = [...new Set([...answers].flatMap(([addr, answer]) => trustedPools(addr, answer).pools.filter((p) => p.dex.startsWith("uniswap v4")).map((p) => p.pair.toLowerCase())))];
+  const known = new Set<string>();
+  if (v4.length) {
+    const { results } = await d1.prepare(`SELECT pool_id FROM elysium_pool_keys WHERE pool_id IN (${v4.map(() => "?").join(",")})`).bind(...v4).all<{ pool_id: string }>();
+    for (const row of results) known.add(row.pool_id);
+  }
+  return json(200, { ok: true, tokens: answers.size, snapshot, missingKeys: v4.filter((id) => !known.has(id)) });
+}
+
+// POST /internal/elysium/pool-keys {keys: [{poolId, currency0, currency1, fee, tickSpacing, hooks}]}: stores each key
+// that hashes back to its pool id; any other is refused, so a wrong key can never reach a swap.
+export async function postElysiumPoolKeys(db: D1Like | undefined, ingestKey: string | undefined, req: Request): Promise<Response> {
+  const d1 = ingestDb(db, ingestKey, req);
+  let body: { keys?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    throw new ApiError(400, "invalid_json", "Send JSON: { keys: [...] }.");
+  }
+  const list = Array.isArray(body.keys) ? (body.keys as Record<string, unknown>[]) : [];
+  if (list.length === 0 || list.length > 500) throw new ApiError(400, "invalid_keys", "Send 1 to 500 keys.");
+  const keys = list.map((k) => {
+    const ok =
+      typeof k?.poolId === "string" && POOL_ID.test(k.poolId) &&
+      [k.currency0, k.currency1, k.hooks].every((a) => typeof a === "string" && ADDRESS.test(a)) &&
+      Number.isInteger(k.fee) && Number.isInteger(k.tickSpacing);
+    if (!ok) return null;
+    const key: PoolKey = { currency0: k.currency0 as string, currency1: k.currency1 as string, fee: k.fee as number, tickSpacing: k.tickSpacing as number, hooks: k.hooks as string };
+    return poolIdOf(key).toLowerCase() === (k.poolId as string).toLowerCase() ? { id: (k.poolId as string).toLowerCase(), key } : null;
+  });
+  if (keys.some((k) => k === null)) throw new ApiError(400, "invalid_keys", "A key is malformed or does not hash to its pool id; nothing was stored.");
+  const insert = d1.prepare("INSERT OR IGNORE INTO elysium_pool_keys (pool_id, currency0, currency1, fee, tick_spacing, hooks) VALUES (?, ?, ?, ?, ?, ?)");
+  await d1.batch(keys.map((k) => insert.bind(k!.id, k!.key.currency0, k!.key.currency1, k!.key.fee, k!.key.tickSpacing, k!.key.hooks)));
+  return json(200, { ok: true, keys: keys.length });
 }

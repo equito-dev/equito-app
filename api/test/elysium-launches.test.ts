@@ -1,36 +1,27 @@
-// Montra launches on Elysium: the cron's scan of TokenLaunched logs and GET /v1/elysium/launches. Real logs and real
+// Montra launches on Elysium: the collector's read of TokenLaunched logs (readMontra), what the Worker stores
+// (storeLaunches, POST /internal/elysium/launches) and GET /v1/elysium/launches. Real logs and real
 // ERC-20 answers from 2026-11-30 (34 launches, quotes in HYPE, EQTSLA and KNTQ), served by a fake node; Node's SQLite with
 // every real migration.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { decodeFunctionData, encodeFunctionResult, erc20Abi, multicall3Abi } from "viem";
 import { Chain, MULTICALL3 } from "../src/chain.ts";
-import { MONTRA_FACTORY, TOKEN_LAUNCHED, parseLaunches, scanMontra } from "../src/elysium-launches.ts";
+import { MONTRA_FACTORY, TOKEN_LAUNCHED, parseLaunches, readMontra, storeLaunches } from "../src/elysium-launches.ts";
+import { collectElysium } from "../collector/elysium.ts";
 import { ELYSIUM_RPC } from "../src/elysium-tokens.ts";
 import { createApp, type Env } from "../src/worker.ts";
-import type { D1Like, D1Statement } from "../src/store.ts";
+import type { D1Like } from "../src/store.ts";
+import { fakeD1 } from "./fake-d1.ts";
 
 type Log = { address: string; topics: string[]; data: string; blockNumber: string; blockTimestamp: string; transactionHash: string; removed: boolean };
 const FIX = JSON.parse(readFileSync(new URL("./fixtures/elysium-montra-2026-11-30.json", import.meta.url), "utf8")) as {
   head: number; logs: Log[]; erc20: Record<string, { symbol: string | null; name: string | null; decimals: number | null }>;
 };
-const MIGRATIONS = ["0001_market_data.sql", "0002_launches_alerts.sql", "0003_api_keys.sql", "0004_elysium_market.sql", "0005_elysium_launches.sql"];
+const KEY = "ingest-test-key-0123456789abcdef0123456789";
 const LAST_TS = Math.max(...FIX.logs.map((l) => parseInt(l.blockTimestamp, 16))) * 1000;
 const NOW = LAST_TS + 60_000;
 
-function fakeD1(): { d1: D1Like; db: DatabaseSync } {
-  const db = new DatabaseSync(":memory:");
-  for (const m of MIGRATIONS) db.exec(readFileSync(new URL("../migrations/" + m, import.meta.url), "utf8"));
-  const stmt = (sql: string, params: unknown[] = []): D1Statement => ({
-    bind: (...v) => stmt(sql, v),
-    run: async () => db.prepare(sql).run(...(params as any[])),
-    all: async <T>() => ({ results: db.prepare(sql).all(...(params as any[])) as T[] }),
-    first: async <T>() => (db.prepare(sql).get(...(params as any[])) as T) ?? null,
-  });
-  return { db, d1: { prepare: (sql) => stmt(sql), batch: async (list) => { for (const s of list) await s.run(); return []; } } };
-}
 
 // An Elysium node: head block, the factory's logs in the asked range, and Multicall3 reads of symbol/name/decimals.
 function fakeNode(opts: { head?: number; logs?: Log[]; failLogs?: boolean } = {}) {
@@ -68,6 +59,14 @@ function fakeNode(opts: { head?: number; logs?: Log[]; failLogs?: boolean } = {}
     }));
   }) as typeof fetch;
   return { f, chain: new Chain(ELYSIUM_RPC, f, 1, "Elysium"), ranges, state };
+}
+
+// One collector step against the database directly: read after the stored cursor, store what was read.
+async function scanMontra(d1: D1Like, chain: Chain, now: () => number) {
+  const row = await d1.prepare("SELECT block FROM elysium_cursors WHERE name = 'montra'").first<{ block: number }>();
+  const r = await readMontra(chain, row?.block ?? null);
+  if (r.to >= r.from) await storeLaunches(d1, r.to, r.launches, now);
+  return { from: r.from, to: r.to, launches: r.launches.length, behind: r.behind };
 }
 
 test("the first scan reads ~3 hours back, names every launch and stores what the launch buy spent", async () => {
@@ -141,12 +140,16 @@ test("GET /v1/elysium/launches: newest first, ticker and creator counts over the
   const { d1 } = fakeD1();
   const node = fakeNode({ head: FIX.head + 3 }); // every fixture log in range
   const app = createApp({ fetch: node.f, now: () => NOW });
-  const env: Env = { DB: d1 };
-  // The cron runs the scan beside the snapshot, which has no Hyperliquid or DexScreener here and says so.
-  const cron = await app.cron(env);
-  assert.equal(cron!.launches!.launches, FIX.logs.length);
-  assert.ok(cron!.snapshot!.unavailable.includes("hyperliquid"));
-  assert.deepEqual(cron!.errors, []);
+  const env: Env = { DB: d1, INGEST_KEY: KEY };
+  // The whole collector run, end to end: DexScreener (no pools here), the API's own doors, the fake Elysium node.
+  const router = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith("https://api.dexscreener.com/")) return Response.json([]);
+    if (url.startsWith("https://api.equito.pro/")) return app(new Request(url, init), env);
+    return node.f(input, init);
+  }) as typeof fetch;
+  const run = await collectElysium({ fetch: router, rpcUrls: [], apiBase: "https://api.equito.pro", ingestKey: KEY, log: () => {} });
+  assert.deepEqual(run, { pairs: 26, keys: 0, launches: FIX.logs.length, errors: [] });
 
   const get = async (q: string) => {
     const res = await app(new Request("https://api.equito.pro/v1/elysium/launches" + q, { headers: { "cf-connecting-ip": "203.0.113.9" } }), env);
@@ -181,4 +184,25 @@ test("GET /v1/elysium/launches: newest first, ticker and creator counts over the
   assert.equal((await get("?limit=500")).body.error.code, "invalid_limit");
   const off = await app(new Request("https://api.equito.pro/v1/elysium/launches"), {});
   assert.equal(off.status, 503);
+});
+
+test("the launches door checks the key and every field, and stores nothing from a bad batch", async () => {
+  const { d1, db } = fakeD1();
+  const app = createApp({ fetch: fakeNode().f, now: () => NOW });
+  const env: Env = { DB: d1, INGEST_KEY: KEY };
+  const post = async (body: unknown, key = KEY) => {
+    const res = await app(new Request("https://api.equito.pro/internal/elysium/launches", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(body) }), env);
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  const { launches } = await readMontra(fakeNode().chain, FIX.head - 3000);
+  assert.ok(launches.length > 0);
+  assert.equal((await post({ to: FIX.head, launches }, "wrong-key-0123456789abcdef0123456789xx")).status, 401);
+  assert.equal((await post({ to: 0, launches })).body.error.code, "invalid_to");
+  const bad = [...launches, { ...launches[0], token: "not an address" }];
+  assert.equal((await post({ to: FIX.head, launches: bad })).body.error.code, "invalid_launches");
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM elysium_launches").get() as any).n, 0);
+  const ok = await post({ to: FIX.head, launches });
+  assert.deepEqual([ok.status, ok.body.launches], [200, launches.length]);
+  const cursor = await app(new Request("https://api.equito.pro/internal/elysium/cursor", { headers: { authorization: `Bearer ${KEY}` } }), env);
+  assert.deepEqual(await cursor.json(), { lastBlock: FIX.head });
 });

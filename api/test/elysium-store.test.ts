@@ -1,30 +1,21 @@
-// The Elysium cron (snapshot + alerts) and what it feeds: /v1/elysium/history and POST /v1/elysium/alerts.
-// Real Hyperliquid and DexScreener answers from 2026-11-30, Node's SQLite with every real migration.
+// What the GitHub collector feeds (POST /internal/elysium/pairs: snapshot + alerts) and what that feeds:
+// /v1/elysium/history, POST /v1/elysium/alerts, /public/elysium-board. Real Hyperliquid and DexScreener answers from
+// 2026-11-30, Node's SQLite with every real migration.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { createApp, type Env } from "../src/worker.ts";
 import { HL_INFO } from "../src/hyperliquid.ts";
-import type { D1Like, D1Statement } from "../src/store.ts";
+import { STOCK_TOKENS } from "../src/elysium-tokens.ts";
+import { fakeD1 } from "./fake-d1.ts";
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
 const HL = fixture("elysium-hl-xyz-2026-11-30.json");
 const PAIRS = fixture("elysium-pairs-2026-11-30.json") as Record<string, unknown[]>;
 const T0 = Date.UTC(2026, 10, 30, 10, 0, 0);
-const MIGRATIONS = ["0001_market_data.sql", "0002_launches_alerts.sql", "0003_api_keys.sql", "0004_elysium_market.sql", "0005_elysium_launches.sql"];
-
-function fakeD1(): { d1: D1Like; db: DatabaseSync } {
-  const db = new DatabaseSync(":memory:");
-  for (const m of MIGRATIONS) db.exec(readFileSync(new URL("../migrations/" + m, import.meta.url), "utf8"));
-  const stmt = (sql: string, params: unknown[] = []): D1Statement => ({
-    bind: (...v) => stmt(sql, v),
-    run: async () => db.prepare(sql).run(...(params as any[])),
-    all: async <T>() => ({ results: db.prepare(sql).all(...(params as any[])) as T[] }),
-    first: async <T>() => (db.prepare(sql).get(...(params as any[])) as T) ?? null,
-  });
-  return { db, d1: { prepare: (sql) => stmt(sql), batch: async (list) => { for (const s of list) await s.run(); return []; } } };
-}
+const KEY = "ingest-test-key-0123456789abcdef0123456789"; // keys under 32 characters are refused
+// One collector run's body: every listed token's DexScreener answer ([] when it has no pools).
+const ALL_PAIRS = Object.fromEntries(STOCK_TOKENS.map((t) => [t.address, PAIRS[t.address] ?? []]));
 
 function setup() {
   const hooks: { url: string; body: string }[] = [];
@@ -32,31 +23,32 @@ function setup() {
   const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === HL_INFO) return Response.json(HL);
-    const m = url.match(/\/token-pairs\/v1\/elysium\/(0x[0-9a-fA-F]{40})$/);
-    if (m) return Response.json(PAIRS[m[1]] ?? []);
     if (url.startsWith("https://hooks.example.com/")) {
       hooks.push({ url, body: String(init?.body) });
       return new Response("ok");
     }
-    throw new Error("unexpected fetch " + url);
+    throw new Error("unexpected fetch " + url); // never DexScreener: the collector sends its answers
   }) as typeof fetch;
   const app = createApp({ fetch: f, now: () => t });
   const { d1, db } = fakeD1();
-  const env: Env = { DB: d1 };
+  const env: Env = { DB: d1, INGEST_KEY: KEY };
   const call = async (path: string, init?: RequestInit) => {
     const res = await app(new Request("https://api.equito.pro" + path, { ...init, headers: { "cf-connecting-ip": "203.0.113.5", ...(init?.headers ?? {}) } }), env);
     return { status: res.status, body: (await res.json()) as any };
   };
-  // Each cron run happens 10 minutes after the last, past every reader cache.
+  const ingest = (pairs: unknown, key = KEY) =>
+    call("/internal/elysium/pairs", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ pairs }) });
+  // Each collector run happens 10 minutes after the last, past every reader cache.
   const cron = async () => {
-    const r = await app.cron(env);
+    const r = await ingest(ALL_PAIRS);
+    assert.equal(r.status, 200);
     t += 10 * 60_000;
-    return r!.snapshot!; // the Montra scan has no node here and fails on its own; launches have their own tests
+    return r.body.snapshot;
   };
-  return { call, cron, db, hooks };
+  return { call, cron, ingest, db, hooks };
 }
 
-test("the cron stores every token's numbers and a point for each token that has a price or a perp mark", async () => {
+test("a collector run stores every token's numbers and a point for each token that has a price or a perp mark", async () => {
   const { cron, db } = setup();
   const r = await cron();
   assert.equal(r.tokens, 26);
@@ -113,10 +105,23 @@ test("elysium alerts: created on a token symbol, fired once by the cron when cro
   assert.equal(read.body.alert.fired, 1);
 });
 
-test("without a database the cron does nothing and history answers 503", async () => {
-  const app = createApp({ fetch: (async () => { throw new Error("no network"); }) as typeof fetch });
-  assert.equal(await app.cron({}), null);
-  assert.equal((await app(new Request("https://api.equito.pro/v1/elysium/history/wNVDAx"), {})).status, 503);
+test("the pairs door: key checked, unlisted tokens ignored, stored answers served, v4 pools without a key named", async () => {
+  const { call, ingest, db } = setup();
+  assert.equal((await ingest(ALL_PAIRS, "wrong")).status, 401);
+  assert.equal((await ingest({ "0x000000000000000000000000000000000000dEaD": [] })).body.error.code, "invalid_pairs");
+  const r = await ingest(ALL_PAIRS);
+  assert.equal(r.body.tokens, 26);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM elysium_pairs").get() as any).n, 26);
+  // Every trusted v4 pool in the fixture still needs its PoolKey.
+  assert.ok(r.body.missingKeys.includes("0x3c916432c8fe3ad1faaee2223e8d1e3fb3a3894ce93218a86e69884efcc229dc"));
+  assert.ok(r.body.missingKeys.every((id: string) => /^0x[0-9a-f]{64}$/.test(id)));
+  // The live endpoints now read these stored answers.
+  const s = await call("/v1/elysium/stats/wNVDAx");
+  assert.equal(s.body.tokens[0].priceUsd, 147.91);
+  const off = await createApp({ fetch: (async () => { throw new Error("no network"); }) as typeof fetch })(
+    new Request("https://api.equito.pro/internal/elysium/pairs", { method: "POST", body: "{}" }), {},
+  );
+  assert.equal(off.status, 503);
 });
 
 test("the site's Elysium board: priced tokens deepest first, hourly sparkline, free and cached", async () => {
