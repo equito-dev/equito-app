@@ -1,0 +1,27 @@
+name: probe-elysium
+
+# TEMPORARY: can a GitHub runner read DexScreener and the public Elysium node, which both refuse Cloudflare Workers?
+# Read-only, no secrets. Removed before merge.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: DexScreener token pairs (wNVDAx)
+        run: curl -s -o /tmp/ds.json -w "status %{http_code}\n" https://api.dexscreener.com/token-pairs/v1/elysium/0x11265018bF2d5a99fb71EFaE73aD670203C1dF44 && head -c 200 /tmp/ds.json; echo
+      - name: Elysium node, head and a 100,000-block Montra log range
+        run: |
+          rpc() { curl -s -A equito-collector https://rpc.elysium.kinetiq.xyz -H 'content-type: application/json' -d "$1"; echo; }
+          rpc '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
+          HEAD=$(rpc '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' | sed -E 's/.*"result":"(0x[0-9a-f]+)".*/\1/')
+          FROM=$(printf '0x%x' $(( HEAD - 100000 )))
+          rpc "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"eth_getLogs\",\"params\":[{\"address\":\"0x38D3ef3A06D18fA3286Fb5dEAfe611be725fcD15\",\"fromBlock\":\"$FROM\",\"toBlock\":\"$HEAD\",\"topics\":[\"0x4961817ce3ab7655aeb0a1693c07f08a5b793c56901461b33bb3753758244c6f\"]}]}" | head -c 300; echo
+          for i in 1 2 3 4 5 6; do rpc '{"jsonrpc":"2.0","id":3,"method":"eth_chainId","params":[]}'; done
+      - name: Hyperliquid
+        run: curl -s -o /dev/null -w "status %{http_code}\n" https://api.hyperliquid.xyz/info -H 'content-type: application/json' -d '{"type":"meta","dex":"xyz"}'
