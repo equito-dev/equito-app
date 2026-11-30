@@ -194,7 +194,7 @@ export function DocsPage({ slug }: { slug: string }) {
             <p className="mt-4 text-muted">That docs page does not exist. <a href="/docs" className="font-medium text-ink underline underline-offset-4">Start from the introduction</a> or search with ⌘K.</p>
           </>
         )}
-        <p className="mt-10 text-xs text-muted">Data on Robinhood Chain. Not investment advice. Equito never holds keys or signs a transaction.</p>
+        <p className="mt-10 text-xs text-muted">Data on Robinhood Chain and Elysium. Not investment advice. Equito never holds keys or signs a transaction.</p>
       </article>
 
       <aside className="hidden xl:block">

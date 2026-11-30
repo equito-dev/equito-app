@@ -291,7 +291,7 @@ curl -X POST ${API}/v1/trade/build \\
   -H 'content-type: application/json' \\
   -d '{"symbol":"NVDA","side":"buy","amount":"100","recipient":"0x..."}'`,
   x402: `// Past the free calls the API answers 402 with the price.
-// Any x402 client pays ${callPrice()} in USDG on Robinhood Chain and retries.
+// Any x402 client pays ${callPrice()} in USDC on Base (or USDG on Robinhood Chain) and retries.
 const res = await fetchWithPayment("${API}/v1/stats/NVDA")
 const stats = await res.json()
 
@@ -359,7 +359,7 @@ function CodeSection() {
 const AGENT_LOOP = [
   { step: '01', name: 'Discover', body: 'llms.txt, OpenAPI, an agent card and the MCP tool list tell the agent what it can ask.' },
   { step: '02', name: 'Call', body: 'Prices, premium, pool depth, filings, portfolios and launches, one tool per question.' },
-  { step: '03', name: 'Pay', body: `Past ${FREE_CALLS_PER_DAY} free calls the agent pays ${callPrice()} a call from its own wallet over x402. No account.` },
+  { step: '03', name: 'Pay', body: `Past ${FREE_CALLS_PER_DAY} free calls the agent pays ${callPrice()} a call from its own wallet over x402, or from a prepaid key. No account.` },
   { step: '04', name: 'Act', body: 'A quote, then an unsigned approve and swap. A person checks it and signs. We never hold keys.' },
 ]
 
@@ -438,7 +438,7 @@ function Products() {
 function Pricing() {
   const rows = [
     ['Free', `${FREE_CALLS_PER_DAY} calls a day per IP`, 'No key, no wallet'],
-    ['Per call', callPrice(), 'Paid in USDG over x402'],
+    ['Per call', callPrice(), 'x402 in USDC or USDG, or a prepaid key'],
     ['trade/build', callPrice(2), 'Unsigned approve + swap'],
   ]
   return (
