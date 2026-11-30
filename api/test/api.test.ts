@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createApp, FreeTier, type Env } from "../src/worker.ts";
 import { parseAsset, parseQuote } from "../src/robinhood.ts";
-import { FREE_CALLS_PER_DAY, USDG, fromBase64, toBase64 } from "../src/x402.ts";
+import { BASE_USDC, FREE_CALLS_PER_DAY, USDG, fromBase64, toBase64 } from "../src/x402.ts";
 
 const PAY_TO = "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136";
 const NVDA = "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC";
@@ -16,10 +16,10 @@ const ASSETS = {
   ],
 };
 
-type Calls = { rh: string[]; facilitator: string[] };
+type Calls = { rh: string[]; facilitator: string[]; auth: (string | null)[] };
 
 function fakeFetch(opts: { rhDown?: boolean; verify?: unknown; settle?: unknown[]; balance?: bigint } = {}) {
-  const calls: Calls = { rh: [], facilitator: [] };
+  const calls: Calls = { rh: [], facilitator: [], auth: [] };
   const settles = [...(opts.settle ?? [{ success: true, transaction: "0xabc", network: "eip155:4663", payer: HOLDER }])];
   const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -32,6 +32,7 @@ function fakeFetch(opts: { rhDown?: boolean; verify?: unknown; settle?: unknown[
     }
     if (url.includes("facilitator")) {
       calls.facilitator.push(url);
+      calls.auth.push(new Headers(init?.headers).get("authorization"));
       if (url.endsWith("/verify")) return Response.json(opts.verify ?? { isValid: true, payer: HOLDER });
       return Response.json(settles.length > 1 ? settles.shift() : settles[0]);
     }
@@ -143,30 +144,59 @@ test("an upstream outage is a 502 and gives the free slot back", async () => {
   assert.equal(res.headers.get("x-free-calls-left"), String(FREE_CALLS_PER_DAY));
 });
 
-test("past the free calls: 402 with the x402 offer for $0.02 in USDG on 4663", async () => {
+test("past the free calls: 402 offering $0.02 in USDC on Base and in USDG on 4663", async () => {
   const { f } = fakeFetch();
   const app = createApp({ fetch: f });
   const env = paidEnv();
   await useFreeCalls(app, env);
   const res = await app(get("/v1/assets"), env);
   assert.equal(res.status, 402);
-  const offer = (fromBase64(res.headers.get("payment-required")!) as any).accepts[0];
-  assert.equal(offer.amount, "20000");
-  assert.equal(offer.asset, USDG);
-  assert.equal(offer.network, "eip155:4663");
-  assert.equal(offer.payTo, PAY_TO);
+  const [base, usdg, ...rest] = (fromBase64(res.headers.get("payment-required")!) as any).accepts;
+  assert.equal(rest.length, 0);
+  assert.deepEqual(base, { scheme: "exact", network: "eip155:8453", amount: "20000", asset: BASE_USDC, payTo: PAY_TO, maxTimeoutSeconds: 60, extra: { name: "USD Coin", version: "2" } });
+  assert.deepEqual(usdg, { scheme: "exact", network: "eip155:4663", amount: "20000", asset: USDG, payTo: PAY_TO, maxTimeoutSeconds: 60, extra: { name: "Global Dollar", version: "1" } });
 });
 
-test("a paid call verifies, answers, settles, and names the transaction", async () => {
+test("without the Priors key only Base is offered; without a pay-to wallet nothing is", async () => {
+  const { f } = fakeFetch();
+  const app = createApp({ fetch: f });
+  const env: Env = { FREE: freeNamespace(), X402_PAY_TO: PAY_TO };
+  await useFreeCalls(app, env);
+  const accepts = ((await (await app(get("/v1/assets"), env)).json()) as any).accepts;
+  assert.deepEqual(accepts.map((a: any) => a.network), ["eip155:8453"]);
+});
+
+test("a paid call verifies, answers, settles and names the transaction, at the facilitator of the rail it picked", async () => {
+  for (const [network, facilitator, auth] of [["eip155:8453", "https://facilitator.payai.network", null], ["eip155:4663", "https://facilitator.test", "Bearer test-key"]] as const) {
+    const { f, calls } = fakeFetch({ settle: [{ success: true, transaction: "0xabc", payer: HOLDER }] });
+    const app = createApp({ fetch: f });
+    const env = paidEnv();
+    await useFreeCalls(app, env);
+    const offer = ((await (await app(get("/v1/assets"), env)).json()) as any).accepts.find((a: any) => a.network === network);
+    const res = await app(get("/v1/assets", { "payment-signature": paymentFor(offer) }), env);
+    assert.equal(res.status, 200);
+    assert.deepEqual(calls.facilitator, [facilitator + "/verify", facilitator + "/settle"]);
+    assert.deepEqual(calls.auth, [auth, auth]); // PayAI gets no key; Priors gets its own, never the other way
+    const receipt = fromBase64(res.headers.get("payment-response")!) as any;
+    assert.equal(receipt.transaction, "0xabc");
+    assert.equal(receipt.network, network); // the facilitator named none, so it is the rail that was paid
+  }
+});
+
+test("a payment naming a network we did not offer is refused before any facilitator is asked", async () => {
   const { f, calls } = fakeFetch();
   const app = createApp({ fetch: f });
   const env = paidEnv();
   await useFreeCalls(app, env);
-  const offer = (await (await app(get("/v1/assets"), env)).json() as any).accepts[0];
-  const res = await app(get("/v1/assets", { "payment-signature": paymentFor(offer) }), env);
-  assert.equal(res.status, 200);
-  assert.deepEqual(calls.facilitator.map((u) => u.split("/").pop()), ["verify", "settle"]);
-  assert.equal((fromBase64(res.headers.get("payment-response")!) as any).transaction, "0xabc");
+  const offer = ((await (await app(get("/v1/assets"), env)).json()) as any).accepts[0];
+  const res = await app(get("/v1/assets", { "payment-signature": paymentFor({ ...offer, network: "eip155:1" }) }), env);
+  assert.equal(res.status, 402);
+  assert.equal(((await res.json()) as any).error, "wrong network");
+  // USDG terms with the Base asset: the network picks the USDG offer, then the asset must match it.
+  const mixed = { ...offer, network: "eip155:4663" };
+  const res2 = await app(get("/v1/assets", { "payment-signature": paymentFor(mixed) }), env);
+  assert.equal(((await res2.json()) as any).error, "wrong asset");
+  assert.equal(calls.facilitator.length, 0);
 });
 
 test("a payment for other terms is refused before the facilitator is asked", async () => {
@@ -234,6 +264,9 @@ test("pricing, health and the index are free", async () => {
   const env = paidEnv();
   const p = (await (await app(get("/v1/pricing"), env)).json()) as any;
   assert.equal(p.freeCallsPerDay, 50);
+  assert.deepEqual(p.rails.map((r: any) => `${r.symbol} ${r.network}`), ["USDC eip155:8453", "USDG eip155:4663"]);
+  assert.equal(p.network, "eip155:8453"); // the old single fields describe the first rail
+  assert.equal(p.deposit, null); // no DB bound: no prepaid keys
   assert.equal(p.tradeBuildPriceUsd, 0.04);
   assert.equal(p.holder, null);
   assert.equal((await app(get("/health"), env)).status, 200);

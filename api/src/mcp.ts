@@ -24,6 +24,7 @@ type ToolResult = { content: { type: "text"; text: string }[]; structuredContent
 const PAY: Record<string, Schema> = {
   payment_signature: { type: "string", description: "Only after a 402: the base64 x402 v2 payment payload for the terms the 402 gave." },
   holder: { type: "string", pattern: "^0x[0-9a-fA-F]{40}$", description: "Optional: your address, for the holder price once $EQUITO is live. Pay from this address." },
+  api_key: { type: "string", pattern: "^eq_[0-9a-f]{64}$", description: "Optional: a prepaid Equito key (from a USDC deposit on Elysium). Calls are charged from its balance; no free tier, no x402." },
 };
 
 function inputSchema(e: Entry): Schema {
@@ -88,10 +89,11 @@ const toolText = (text: string, structuredContent?: unknown, isError = false): T
 });
 
 function payInstructions(body: any, tool: string): string {
-  const a = Array.isArray(body?.accepts) ? body.accepts[0] : undefined;
+  const accepts: any[] = Array.isArray(body?.accepts) ? body.accepts : [];
   const why = typeof body?.error === "string" ? body.error : "Payment required.";
-  if (!a) return `${why} The payment terms were not readable.`;
-  return `${why} Pay ${a.amount} base units of ${a.asset} to ${a.payTo} on ${a.network} (x402 v2, scheme ${a.scheme}): sign the terms in structuredContent.accepts[0], then call ${tool} again with the same arguments plus payment_signature (the base64 payment payload). You are charged only when the answer succeeds.`;
+  if (accepts.length === 0) return `${why} The payment terms were not readable.`;
+  const options = accepts.map((a, i) => `accepts[${i}]: ${a.amount} base units of ${a.asset} to ${a.payTo} on ${a.network}`).join("; ");
+  return `${why} Pay with one option (x402 v2, scheme exact): ${options}. Sign the one you can pay from structuredContent.accepts, then call ${tool} again with the same arguments plus payment_signature (the base64 payment payload). You are charged only when the answer succeeds. Or deposit USDC on Elysium for a prepaid key (get_pricing, deposit) and pass api_key.`;
 }
 
 const MAX_TEXT = 12_000;
@@ -103,6 +105,7 @@ async function callTool(name: string, args: Record<string, any>, req: Request, c
   if (ip) headers["cf-connecting-ip"] = ip;
   if (typeof args.payment_signature === "string") headers["payment-signature"] = args.payment_signature;
   if (typeof args.holder === "string") headers["x-holder"] = args.holder;
+  if (typeof args.api_key === "string") headers["x-api-key"] = args.api_key;
 
   let path: string;
   let init: RequestInit = { method: "GET", headers };

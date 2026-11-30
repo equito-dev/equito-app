@@ -4,15 +4,22 @@
 //   npx wrangler secret put RPC_URLS         private Robinhood Chain nodes, comma separated (Chainstack, Alchemy); tried in
 //                                            turn on a 429. The public node is always the last resort.
 //   npx wrangler secret put INGEST_KEY       shared with the GitHub Actions collector; guards POST /internal/snapshot.
-//   npx wrangler secret put X402_PAY_TO      the wallet (0x...) that receives paid calls; must be the wallet registered
-//                                            as the Priors merchant. A secret, not a var, so the owner's address stays
-//                                            out of the public repo (it is still visible in each 402 answer).
+//   npx wrangler secret put X402_PAY_TO      the wallet (0x...) that receives paid calls on every rail (Base USDC via
+//                                            PayAI, USDG via Priors) and prepaid-key deposits on Elysium. Must be a plain
+//                                            wallet (EOA) and the one registered as the Priors merchant. A secret, not a
+//                                            var, so the owner's address stays out of the public repo (it is still
+//                                            visible in each 402 answer).
+//   npx wrangler secret put ELYSIUM_RPC_URLS optional: private Elysium nodes (Alchemy), comma separated, for deposit
+//                                            claims. The public node is always the last resort.
 // Plain vars, under "vars" below:
-//   FACILITATOR_URL    optional, default https://facilitator.priors.trade
+//   FACILITATOR_URL    optional, default https://facilitator.priors.trade (USDG)
+//   PAYAI_FACILITATOR_URL  optional, default https://facilitator.payai.network (Base USDC; no key, PayAI bills payTo
+//                      per settle after 1,000 free credits)
 //   HOLDER_TOKEN / HOLDER_MIN   set after the $EQUITO launch: holders of HOLDER_MIN base units pay half.
 //   CONTACT_EMAIL      the product contact email SEC EDGAR requires in the User-Agent (never a personal address);
 //                      GET /v1/research answers 503 research_off until it is set.
-// Without X402_PAY_TO or PRIORS_API_KEY the 50 free calls still work; past them the API answers 503 payment_not_configured.
+// Without X402_PAY_TO the 50 free calls still work; past them the API answers 503 payment_not_configured. With it and no
+// PRIORS_API_KEY, only Base USDC is offered. Prepaid keys need migrations/0003_api_keys.sql applied to D1.
 {
   "name": "equito-api",
   "main": "./src/worker.ts",
