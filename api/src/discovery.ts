@@ -116,6 +116,30 @@ export const CATALOG: Entry[] = [
     params: [{ name: "address", in: "path", required: true, description: "Wallet address, 0x + 40 hex", example: "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136" }],
   },
   {
+    method: "GET", path: "/elysium/quote", summary: "A real quote for one Elysium token on Uniswap v4 or Ramses (whichever pays more), paid in USDC or native HYPE: amount out, effective price, price impact against the pool's own price, the pool and any v4 hook on it.", units: 1, tool: "elysium_get_quote", example: "/elysium/quote?symbol=wNVDAx&side=buy&amount=100",
+    params: [
+      { name: "symbol", in: "query", required: true, description: "One Elysium token: its symbol (wNVDAx) or address. A ticker works only when one issuer has it.", example: "wNVDAx" },
+      { name: "side", in: "query", required: true, description: "buy (spend USDC or HYPE) or sell (spend tokens)", example: "buy", enum: ["buy", "sell"] },
+      { name: "amount", in: "query", required: true, description: "USDC or HYPE to spend when buying, tokens to sell when selling", example: "100" },
+      { name: "with", in: "query", required: false, description: "USDC (default) or HYPE", example: "USDC", enum: ["USDC", "HYPE"] },
+    ],
+  },
+  {
+    method: "POST", path: "/elysium/trade/build", summary: "Unsigned transactions for an Elysium swap at the best quote: for a token in, approve Permit2, approve the router on Permit2, then UniversalRouter.execute (v4); or approve and swap on Ramses. For HYPE in, one transaction with value. Output goes to recipient.", units: 2, tool: "elysium_build_trade", example: "/elysium/trade/build",
+    body: {
+      type: "object",
+      required: ["symbol", "side", "amount", "recipient"],
+      properties: {
+        symbol: { type: "string", description: "One Elysium token: symbol (wNVDAx) or address" },
+        side: { type: "string", enum: ["buy", "sell"] },
+        amount: { type: "string", description: "USDC or HYPE to spend (buy) or tokens to sell (sell)" },
+        with: { type: "string", enum: ["USDC", "HYPE"], description: "Default USDC" },
+        recipient: { type: "string", description: "Wallet that receives the output" },
+        slippageBps: { type: "integer", minimum: 1, maximum: 500, description: "Default 50 (0.5%)" },
+      },
+    },
+  },
+  {
     method: "GET", path: "/elysium/history/{symbol}", summary: "Candles of one Elysium token's pool price from Equito's own snapshots (every 10 minutes), with the perp mark and liquidity at the end of each bucket. Takes a token symbol (wNVDAx); a ticker with several issuers answers 400 with the choices.", units: 1, tool: "elysium_get_history", example: "/elysium/history/wNVDAx?interval=1h&days=7",
     params: [
       { name: "symbol", in: "path", required: true, description: "An Elysium token symbol, e.g. wNVDAx", example: "wNVDAx" },

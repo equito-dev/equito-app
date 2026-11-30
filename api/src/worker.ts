@@ -23,6 +23,7 @@ import {
   elysiumChain, elysiumTicker, getElysiumAsset, getElysiumPortfolio, getElysiumPrice, getElysiumStats, listElysiumAssets, listElysiumStats,
 } from "./elysium-routes.ts";
 import { elysiumAlertSymbol, getElysiumHistory, snapshotElysium } from "./elysium-store.ts";
+import { getElysiumQuote, postElysiumTradeBuild } from "./elysium-swap.ts";
 
 export { FreeTier };
 
@@ -54,6 +55,7 @@ function match(method: string, path: string): Route | null {
     if (path === "/v1/trade/build") return { units: 2, run: (c) => postTradeBuild(c.rh, c.chain, c.req, c.now) };
     if (path === "/v1/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, async (s) => (await c.rh.asset(s)) !== null) };
     if (path === "/v1/elysium/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, elysiumAlertSymbol, "elysium") };
+    if (path === "/v1/elysium/trade/build") return { units: 2, run: (c) => postElysiumTradeBuild(c.elysium(), c.ely.pools, c.req, c.now) };
     return null;
   }
   if (method !== "GET") return null;
@@ -88,6 +90,7 @@ function match(method: string, path: string): Route | null {
 function matchElysium(path: string): Route | null {
   if (path === "/assets") return { units: 1, run: () => listElysiumAssets() };
   if (path === "/stats") return { units: 1, run: (c) => listElysiumStats(c.url, c.ely) };
+  if (path === "/quote") return { units: 1, run: (c) => getElysiumQuote(c.elysium(), c.ely.pools, c.url) };
   const m = path.match(/^\/(assets|prices|stats|history|portfolio|research)\/([^/]+)$/);
   if (!m) return null;
   const [, kind, v] = m;

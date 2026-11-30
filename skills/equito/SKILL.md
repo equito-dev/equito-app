@@ -55,6 +55,8 @@ Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): 
 | Perp mark, funding, OI and each token's price | `GET /v1/elysium/prices/{symbol}` | `elysium_get_price` |
 | Every issuer's token with pools, premium, liquidity | `GET /v1/elysium/stats/{symbol}` | `elysium_get_stats` |
 | Every Elysium token ranked | `GET /v1/elysium/stats?sort=liquidity` | `elysium_list_stats` |
+| Quote on Uniswap v4 or Ramses, in USDC or HYPE | `GET /v1/elysium/quote?symbol=wNVDAx&side=buy&amount=100&with=USDC` | `elysium_get_quote` |
+| Unsigned approvals + swap (output to `recipient`) | `POST /v1/elysium/trade/build` | `elysium_build_trade` |
 | Candles of one token (token symbol, not ticker) | `GET /v1/elysium/history/{symbol}?interval=1h&days=7` | `elysium_get_history` |
 | Webhook alert on one token (7 days; read or stop at `/v1/alerts/{id}`) | `POST /v1/elysium/alerts` | `elysium_create_alert` |
 | A wallet's Elysium stock tokens, USDC and HYPE | `GET /v1/elysium/portfolio/{address}` | `elysium_get_portfolio` |
