@@ -240,7 +240,7 @@ export const GROUPS: DocGroup[] = [
               ['Claude Code, Cursor', <A href="/docs/mcp">MCP server</A>, 'One command or one JSON block'],
               ['Hermes Agent', <A href="/docs/hermes">MCP + skill</A>, 'config.yaml and one install'],
               ['Any agent that reads skills', <A href="/docs/skills">Agent skill</A>, <C>npx skills add {SKILL_REPO}</C>],
-              ['Your own code', <A href="/docs/sdk">TypeScript SDK</A>, 'From the repo; on npm soon'],
+              ['Your own code', <A href="/docs/sdk">TypeScript SDK</A>, <C>npm install equito</C>],
               ['Anything that speaks HTTP', <A href="/docs/discovery">llms.txt, OpenAPI</A>, 'Nothing'],
             ]} />
             <H2>The agent loop</H2>
