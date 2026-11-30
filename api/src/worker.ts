@@ -22,6 +22,7 @@ import type { Readers } from "./elysium.ts";
 import {
   elysiumChain, elysiumTicker, getElysiumAsset, getElysiumPortfolio, getElysiumPrice, getElysiumStats, listElysiumAssets, listElysiumStats,
 } from "./elysium-routes.ts";
+import { elysiumAlertSymbol, getElysiumHistory, snapshotElysium } from "./elysium-store.ts";
 
 export { FreeTier };
 
@@ -52,6 +53,7 @@ function match(method: string, path: string): Route | null {
   if (method === "POST") {
     if (path === "/v1/trade/build") return { units: 2, run: (c) => postTradeBuild(c.rh, c.chain, c.req, c.now) };
     if (path === "/v1/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, async (s) => (await c.rh.asset(s)) !== null) };
+    if (path === "/v1/elysium/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, elysiumAlertSymbol, "elysium") };
     return null;
   }
   if (method !== "GET") return null;
@@ -86,9 +88,10 @@ function match(method: string, path: string): Route | null {
 function matchElysium(path: string): Route | null {
   if (path === "/assets") return { units: 1, run: () => listElysiumAssets() };
   if (path === "/stats") return { units: 1, run: (c) => listElysiumStats(c.url, c.ely) };
-  const m = path.match(/^\/(assets|prices|stats|portfolio|research)\/([^/]+)$/);
+  const m = path.match(/^\/(assets|prices|stats|history|portfolio|research)\/([^/]+)$/);
   if (!m) return null;
   const [, kind, v] = m;
+  if (kind === "history") return { units: 1, run: (c) => getElysiumHistory(c.db, v, c.url, c.now) };
   if (kind === "assets") return { units: 1, run: () => getElysiumAsset(v) };
   if (kind === "prices") return { units: 1, run: (c) => getElysiumPrice(v, c.ely) };
   if (kind === "stats") return { units: 1, run: (c) => getElysiumStats(v, c.ely) };
@@ -128,7 +131,10 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
   const rh = new Robinhood(deps.fetch, now);
   const edgar = new Edgar(deps.fetch, now);
   const ely: Readers = { hl: new Hyperliquid(deps.fetch, now), pools: new ElysiumPools(deps.fetch, now), now };
-  return async function handle(req: Request, env: Env): Promise<Response> {
+  // The cron (wrangler.jsonc triggers): Elysium snapshot + Elysium alerts, sharing this isolate's readers and caches.
+  const cron = async (env: Env) => (env.DB ? snapshotElysium(env.DB, ely, deps.fetch, now) : null);
+  return Object.assign(handle, { cron });
+  async function handle(req: Request, env: Env): Promise<Response> {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -181,7 +187,7 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
     const isHolder = cfg ? holderCheck(urls[0], cfg, deps.fetch) : undefined;
     const ctx: Ctx = { rh, chain, elysium: () => elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), ely, req, url, now, db: env.DB, edgar, contact: env.CONTACT_EMAIL };
     return safe(() => meter(req, env, route.units, () => safe(() => route.run(ctx)), { fetch: deps.fetch, now, isHolder }, paidOnly));
-  };
+  }
 }
 
 const app = createApp({ fetch: (input, init) => fetch(input, init) });
@@ -189,5 +195,13 @@ const app = createApp({ fetch: (input, init) => fetch(input, init) });
 export default {
   fetch(req: Request, env: Env): Promise<Response> {
     return app(req, env);
+  },
+  scheduled(_controller: unknown, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): void {
+    ctx.waitUntil(
+      app.cron(env).then(
+        (r) => r && console.log("elysium snapshot", JSON.stringify({ tokens: r.tokens, points: r.points, unavailable: r.unavailable, alerts: r.alerts })),
+        (e) => console.error("elysium snapshot", e instanceof Error ? e.message : "unknown"),
+      ),
+    );
   },
 };

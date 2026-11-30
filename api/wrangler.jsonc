@@ -31,6 +31,8 @@
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
+  // Every 10 minutes: Elysium snapshot (elysium_stats, elysium_points) and the Elysium alerts. See src/elysium-store.ts.
+  "triggers": { "crons": ["*/10 * * * *"] },
   "vars": {},
 
   // Market data from the collector (.github/workflows/collector.yml). Schema: migrations/*.sql

@@ -22,7 +22,7 @@ const CREATOR = "0x00000000000000000000000000000000000000d1";
 
 function fakeD1(): D1Like {
   const db = new DatabaseSync(":memory:");
-  for (const m of ["0001_market_data.sql", "0002_launches_alerts.sql"]) db.exec(readFileSync(new URL("../migrations/" + m, import.meta.url), "utf8"));
+  for (const m of ["0001_market_data.sql", "0002_launches_alerts.sql", "0003_api_keys.sql", "0004_elysium_market.sql"]) db.exec(readFileSync(new URL("../migrations/" + m, import.meta.url), "utf8"));
   const stmt = (sql: string, params: unknown[] = []): D1Statement => ({
     bind: (...v) => stmt(sql, v),
     run: async () => db.prepare(sql).run(...(params as any[])),

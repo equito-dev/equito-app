@@ -115,6 +115,28 @@ export const CATALOG: Entry[] = [
     method: "GET", path: "/elysium/portfolio/{address}", summary: "Every listed stock token a wallet holds on Elysium, valued at its pool price (else the perp mark), plus its USDC and HYPE.", units: 1, tool: "elysium_get_portfolio", example: "/elysium/portfolio/0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136",
     params: [{ name: "address", in: "path", required: true, description: "Wallet address, 0x + 40 hex", example: "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136" }],
   },
+  {
+    method: "GET", path: "/elysium/history/{symbol}", summary: "Candles of one Elysium token's pool price from Equito's own snapshots (every 10 minutes), with the perp mark and liquidity at the end of each bucket. Takes a token symbol (wNVDAx); a ticker with several issuers answers 400 with the choices.", units: 1, tool: "elysium_get_history", example: "/elysium/history/wNVDAx?interval=1h&days=7",
+    params: [
+      { name: "symbol", in: "path", required: true, description: "An Elysium token symbol, e.g. wNVDAx", example: "wNVDAx" },
+      { name: "interval", in: "query", required: false, description: "1h (default), 4h or 1d", example: "1h", enum: ["1h", "4h", "1d"] },
+      { name: "days", in: "query", required: false, description: "1 to 90, default 7", example: "7" },
+    ],
+  },
+  {
+    method: "POST", path: "/elysium/alerts", summary: "A 7-day webhook alert on one Elysium token, checked every 10 minutes: when its metric crosses your value, Equito POSTs a signed JSON message (equito-signature: t=..,v1=HMAC-SHA256). Read or stop it at /alerts/{id}. Returns the id and the webhook secret once.", units: 1, tool: "elysium_create_alert", example: "/elysium/alerts",
+    body: {
+      type: "object",
+      required: ["symbol", "metric", "op", "value", "webhookUrl"],
+      properties: {
+        symbol: { type: "string", description: "An Elysium token symbol exactly as listed, e.g. wNVDAx" },
+        metric: { type: "string", enum: ["price_usd", "perp_mark", "premium_pct", "liquidity_usd"] },
+        op: { type: "string", enum: ["above", "below"] },
+        value: { type: "number", description: "Percent for premium_pct, USD otherwise" },
+        webhookUrl: { type: "string", description: "Public https URL that receives the alert" },
+      },
+    },
+  },
   { method: "GET", path: "/elysium/research/{symbol}", summary: "The company behind an Elysium stock token, from SEC EDGAR (same answer as /research). Index tokens (SP500, XYZ100) and GOLD have no company.", units: 1, params: [elysiumQuery], example: "/elysium/research/NVDA", tool: "elysium_get_research" },
 ];
 
