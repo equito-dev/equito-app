@@ -110,7 +110,7 @@ function TickerTape({ board }: { board: Board }) {
           {items.map((m, i) => (
             <span key={i} className="num flex items-center gap-2 whitespace-nowrap">
               <span className="font-medium tracking-wider">{m.symbol}</span>
-              <span className="text-zinc-300">{usd(m.tokenPrice)}</span>
+              <span className="text-zinc-300">{usd(m.priceUsd)}</span>
               {m.changePct !== null && <span className={m.changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{pct(m.changePct)}</span>}
             </span>
           ))}
@@ -147,7 +147,7 @@ function Markets({ board }: { board: Board }) {
         <div className="relative">
           <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted">// Markets</p>
           <h2 className="mt-4 max-w-xl text-4xl font-semibold tracking-[-0.03em] sm:text-5xl">
-            The token price, the price on chain, and the gap between them.
+            The pool price, the perp price, and the gap between them.
           </h2>
         </div>
         {board.status === 'ready' && board.updatedAt && (
@@ -163,7 +163,7 @@ function Markets({ board }: { board: Board }) {
               <th className="px-6 py-4 font-normal">Token</th>
               <th className="px-6 py-4 text-right font-normal">Price</th>
               <th className="px-6 py-4 text-right font-normal">Day</th>
-              <th className="px-6 py-4 text-right font-normal">On-chain premium</th>
+              <th className="px-6 py-4 text-right font-normal">Premium vs perp</th>
               <th className="px-6 py-4 text-right font-normal">Pool depth</th>
               <th className="px-6 py-4 text-right font-normal">Last day</th>
             </tr>
@@ -173,9 +173,9 @@ function Markets({ board }: { board: Board }) {
               <tr key={m.symbol} className="border-b border-line/70 last:border-0 hover:bg-[#fafafa]">
                 <td className="px-6 py-4">
                   <span className="font-semibold">{m.symbol}</span>
-                  <span className="ml-3 inline-block max-w-[280px] truncate align-bottom text-muted">{m.name}</span>
+                  <span className="ml-3 inline-block max-w-[280px] truncate align-bottom text-muted">{m.issuer ? `${m.ticker} · ${m.issuer}` : m.name}</span>
                 </td>
-                <td className="px-6 py-4 text-right font-medium">{usd(m.tokenPrice)}</td>
+                <td className="px-6 py-4 text-right font-medium">{usd(m.priceUsd)}</td>
                 <td className={`px-6 py-4 text-right ${m.changePct === null ? 'text-muted' : tone(m.changePct)}`}>{m.changePct === null ? '—' : pct(m.changePct)}</td>
                 <td className="px-6 py-4 text-right text-muted">{m.premiumPct === null ? '—' : pct(m.premiumPct)}</td>
                 <td className="px-6 py-4 text-right text-muted">{m.liquidityUsd === null ? '—' : usdShort(m.liquidityUsd)}</td>
@@ -195,7 +195,7 @@ function Markets({ board }: { board: Board }) {
         </table>
       </div>
       <p className="mt-4 text-xs text-muted">
-        Price: Robinhood's price for one token. On-chain premium: the deepest Uniswap pool against that price. Pool depth: every USDG pool, both sides. Data, not investment advice.
+        Price: the token's deepest pool on Elysium quoted in USDC, HYPE or WHYPE. Premium: that price against the stock's Hyperliquid perp. Pool depth: every one of those pools, both sides. Only tokens from the listed issuers, so copycats never show up. Data, not investment advice.
       </p>
     </section>
   )
@@ -218,15 +218,15 @@ function Hero() {
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-b from-transparent to-white" />
       <div className="relative mx-auto max-w-7xl px-4 pb-16 pt-20 sm:px-8 md:pb-24 md:pt-28">
         <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted">
-          Stock token data for AI agents · Robinhood Chain
+          Stock token data for AI agents · Elysium
         </p>
         <h1 className="mt-6 max-w-3xl text-5xl font-semibold leading-[0.98] tracking-[-0.045em] sm:text-7xl xl:text-[80px]">
           Every stock token.
           <br className="hidden sm:block" /> One call from your agent.
         </h1>
         <p className="mt-6 max-w-xl text-lg leading-relaxed text-muted">
-          Your AI agent looks up any stock token on Robinhood Chain, weighs its price against the real stock, reads the SEC
-          filings and builds the trade. You sign. <span className="text-ink">MCP, an agent skill or plain HTTP, {callPrice()} a call over x402.</span>
+          Your AI agent looks up any stock token on Elysium, weighs its pool price against the stock's perp, reads the SEC
+          filings and builds the trade. You sign. <span className="text-ink">MCP, an agent skill or plain HTTP, {callPrice()} a call over x402 or a prepaid key.</span>
         </p>
         <div className="mt-9 flex flex-wrap gap-3">
           <a href="/docs/agents" className="inline-flex items-center gap-2 rounded-lg bg-ink px-5 py-3 text-sm font-medium text-white hover:bg-black">
@@ -281,23 +281,23 @@ mcp_servers:
 # then add the skill
 hermes skills install ${SITE}/SKILL.md`,
   cURL: `# Free: ${FREE_CALLS_PER_DAY} calls a day per IP, no key
-curl ${API}/v1/stats/NVDA
+curl ${API}/v1/elysium/stats/NVDA
 
-# Real Uniswap quote: spend 100 USDG on NVDA
-curl "${API}/v1/quote?symbol=NVDA&side=buy&amount=100"
+# Real quote on Uniswap v4 or Ramses: spend 100 USDC on wNVDAx
+curl "${API}/v1/elysium/quote?symbol=wNVDAx&side=buy&amount=100"
 
-# Unsigned approve + swap. You sign it, we never do.
-curl -X POST ${API}/v1/trade/build \\
+# Unsigned approvals + swap. You sign it, we never do.
+curl -X POST ${API}/v1/elysium/trade/build \\
   -H 'content-type: application/json' \\
-  -d '{"symbol":"NVDA","side":"buy","amount":"100","recipient":"0x..."}'`,
+  -d '{"symbol":"wNVDAx","side":"buy","amount":"100","recipient":"0x..."}'`,
   x402: `// Past the free calls the API answers 402 with the price.
 // Any x402 client pays ${callPrice()} in USDC on Base (or USDG on Robinhood Chain) and retries.
-const res = await fetchWithPayment("${API}/v1/stats/NVDA")
+const res = await fetchWithPayment("${API}/v1/elysium/stats/NVDA")
 const stats = await res.json()
 
-stats.tokenPrice   // Robinhood's price for the token
-stats.dexPrice     // the deepest Uniswap pool
-stats.premiumPct   // how far the token trades from the stock`,
+stats.perp.mark              // the stock's Hyperliquid perp
+stats.tokens[0].priceUsd     // the deepest NVDA token's pool price
+stats.tokens[0].premiumPct   // how far it trades from the perp`,
 }
 
 function CodeSection() {
@@ -324,7 +324,7 @@ function CodeSection() {
           also an MCP tool, so an agent gets the same answers a developer gets with cURL.
         </p>
         <ul className="mt-8 space-y-3 text-sm">
-          {['Token registry straight from Robinhood', 'Prices from the Uniswap v3 pools on chain', 'Filings and fundamentals from SEC EDGAR'].map((t) => (
+          {['Tokens from xStocks, EQX, Tape and Stockcore, copycats left out', 'Prices from the Uniswap v4 and Ramses pools on chain', 'Filings and fundamentals from SEC EDGAR'].map((t) => (
             <li key={t} className="flex items-center gap-3">
               <Check size={16} className="text-ink" /> {t}
             </li>
@@ -529,7 +529,7 @@ function Footer() {
     <footer>
       <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-10 text-sm text-muted sm:px-8 md:flex-row md:justify-between">
         <span className="font-mono tracking-[0.18em] text-ink">EQUITO</span>
-        <span>Data on Robinhood Chain. Not investment advice. We never hold keys or execute trades.</span>
+        <span>Data on Elysium. Not investment advice. We never hold keys or execute trades.</span>
       </div>
     </footer>
   )
