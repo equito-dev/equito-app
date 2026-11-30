@@ -7,7 +7,8 @@ import { CATALOG, type Entry } from '../../../api/src/discovery.ts'
 import { API_URL as API, SITE_URL as SITE } from '../../../api/src/hosts.ts'
 import { BASE_NETWORK, BASE_USDC, FREE_CALLS_PER_DAY, NETWORK, USDG, callPrice } from '../../../api/src/x402.ts'
 import { ELYSIUM_CHAIN_ID, ELYSIUM_USDC } from '../../../api/src/elysium-tokens.ts'
-import { TOKEN_ADDRESS } from '../data/token'
+import { HOLDER_HEADER } from '../../../api/src/holder.ts'
+import { TOKEN_ADDRESS, TOKEN_LIVE, useHolderPrice } from '../data/token'
 import { CodeBlock } from './code-block'
 
 const REPO = 'https://github.com/equito-dev/equito-app'
@@ -502,19 +503,33 @@ const trade = await eq.elysium.buildTrade({ symbol: "wNVDAx", side: "buy", amoun
       {
         slug: 'token',
         title: '$EQUITO',
-        lead: 'Hold it, and every paid call costs half.',
-        body: () => (
-          <>
-            <P>Wallets holding 2,000,000 $EQUITO pay half for every paid call. The balance is read live on each call, and the payment must come from that wallet: send <C>x-holder: &lt;address&gt;</C> and pay from it.</P>
-            {TOKEN_ADDRESS
-              ? <P>Contract on Elysium: <C>{TOKEN_ADDRESS}</C>. This is the only Equito token.</P>
-              : <Note>The token has not launched yet. It launches on Montra on Elysium. Until then no contract is official; anything claiming to be $EQUITO is not ours.</Note>}
-          </>
-        ),
+        lead: 'The Equito token on Elysium: its one contract address and what holding it does.',
+        body: () => <TokenDoc />,
       },
     ],
   },
 ]
+
+// The holder price shows only while the API charges holders less (GET /v1/pricing): nothing is announced before it is on.
+function TokenDoc() {
+  const holder = useHolderPrice()
+  if (!TOKEN_LIVE) {
+    return <Note>The token has not launched yet. It launches on Montra on Elysium. Until then no contract is official; anything claiming to be $EQUITO is not ours.</Note>
+  }
+  return (
+    <>
+      <P>Contract on Elysium: <C>{TOKEN_ADDRESS}</C>. This is the only Equito token. Links to check it are on <A href="/token">/token</A>.</P>
+      {holder ? (
+        <P>
+          Wallets holding {holder.minTokens} $EQUITO pay {holder.discountPct}% less for every paid call. The balance is read live on each call, and the
+          payment must come from that wallet: send <C>{HOLDER_HEADER}: &lt;address&gt;</C> and pay from it.
+        </P>
+      ) : (
+        <P>Nothing is switched on for holders right now.</P>
+      )}
+    </>
+  )
+}
 
 export const PAGES: (DocPage & { group: string })[] = GROUPS.flatMap((g) => g.pages.map((p) => ({ ...p, group: g.label })))
 export const docHref = (slug: string) => (slug ? `/docs/${slug}` : '/docs')

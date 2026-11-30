@@ -18,6 +18,13 @@ test('dist/404.html exists, says noindex and has no canonical link', () => {
   assert.match(html, /<div id="root"><\/div>/, 'the 404 page still mounts the app')
 })
 
+test('before launch there is no /token page and no holder price in the static facts', () => {
+  const ca = readFileSync(path.resolve(import.meta.dirname, '../src/data/token.ts'), 'utf8').match(/^export const TOKEN_ADDRESS: string = '([^']*)'/m)?.[1]
+  if (ca) return // launched: the sitemap test covers /token
+  assert.ok(!existsSync(path.join(dist, 'token.html')), 'dist/token.html exists before the CA is set')
+  assert.doesNotMatch(read('index.html'), /pay half|2,000,000/i)
+})
+
 test('every sitemap route has its own HTML file with a matching canonical link', () => {
   const urls = [...read('sitemap.xml').matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])
   assert.ok(urls.length > 5, 'sitemap lists the routes')

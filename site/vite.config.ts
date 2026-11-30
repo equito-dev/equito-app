@@ -33,7 +33,7 @@ export function apiLinks(): string {
 
 export function projectFacts(ca: string): string {
   const token = /^0x[0-9a-fA-F]{40}$/.test(ca)
-    ? `<p>Token: $EQUITO on Elysium (chain id 99901), contract <a href="${EXPLORER}${ca}">${ca}</a>. This is the only Equito token. Holders of 2,000,000 $EQUITO pay half for paid API calls.</p>`
+    ? `<p>Token: $EQUITO on Elysium (chain id 99901), contract <a href="${EXPLORER}${ca}">${ca}</a>. This is the only Equito token: <a href="${SITE}/token">${SITE}/token</a>.</p>`
     : ''
   return [
     '<noscript>',
@@ -67,6 +67,10 @@ export function routes(): Route[] {
       title: 'Stock token market stats · Equito',
       description: 'The stock token market on Elysium: every pool with a price, how deep it is and how far it trades from the Hyperliquid perp, plus new Montra launches.',
     },
+    // /token exists only once the CA is set (App.tsx routes it the same way), so before launch it stays a 404.
+    ...(/^0x[0-9a-fA-F]{40}$/.test(tokenAddress())
+      ? [{ path: '/token', title: '$EQUITO token · Equito', description: 'The only $EQUITO contract address on Elysium, where to check it and what holding it does.' }]
+      : []),
     ...PAGES.map((p) => ({ path: docHref(p.slug), title: docTitle(p), description: p.lead })),
   ]
 }

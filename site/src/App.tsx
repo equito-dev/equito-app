@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Bot, Check, Coins, Copy, FileText, Gauge, KeyRound, LineChart, Repeat, Wallet, Zap } from 'lucide-react'
-import { TOKEN_ADDRESS } from './data/token'
+import { TOKEN_LIVE, useHolderPrice, type HolderPrice } from './data/token'
 import { useBoard, type Board, type BoardToken } from './data/board'
 import { StatsPage } from './pages/Stats'
 import { DocsPage } from './pages/Docs'
+import { TokenPage } from './pages/Token'
+import { HeroCa } from './token-bits'
 import { API_URL as API, SITE_URL as SITE } from '../../api/src/hosts.ts'
 import { FREE_CALLS_PER_DAY, callPrice } from '../../api/src/x402.ts'
 
@@ -17,7 +19,8 @@ const SOCIALS = [
   { name: 'X', href: X_URL, logo: '/logos/x.svg' },
 ]
 
-// Pages, picked by path: / (home), /stats, /docs and /docs/*; anything else is the not-found page. Each known route
+// Pages, picked by path: / (home), /stats, /token (once the token is live), /docs and /docs/*; anything else is the
+// not-found page. Each known route
 // has its own HTML file in dist (vite.config.ts); every other path gets dist/404.html with a real 404 status.
 export default function App() {
   const board = useBoard()
@@ -37,7 +40,7 @@ export default function App() {
           <Agents />
           <Products />
           <Pricing />
-          <Token address={TOKEN_ADDRESS} />
+          <Token />
           <Closing />
         </>
       )}
@@ -50,6 +53,7 @@ export default function App() {
 function pageFor(path: string, docs: boolean) {
   if (path === '/') return null
   if (path === '/stats') return <StatsPage />
+  if (path === '/token' && TOKEN_LIVE) return <TokenPage />
   if (docs) return <DocsPage slug={path.slice('/docs/'.length)} />
   return <NotFound />
 }
@@ -95,6 +99,7 @@ function Nav({ home }: { home: boolean }) {
           <a href={at('#pricing')} className="hover:text-ink">Pricing</a>
           <a href={DOCS} className="hover:text-ink">Docs</a>
           <a href="/stats" className="hover:text-ink">Stats</a>
+          {TOKEN_LIVE && <a href="/token" className="hover:text-ink">Token</a>}
         </nav>
         <div className="flex items-center gap-1">
           {SOCIALS.map((s) => (
@@ -249,6 +254,7 @@ function Hero() {
           Your AI agent looks up any stock token on Elysium, weighs its pool price against the stock's perp, reads the SEC
           filings and builds the trade. You sign. <span className="text-ink">MCP, an agent skill or plain HTTP, {callPrice()} a call over x402 or a prepaid key.</span>
         </p>
+        <HeroCa />
         <div className="mt-9 flex flex-wrap gap-3">
           <a href="/docs/agents" className="inline-flex items-center gap-2 rounded-lg bg-ink px-5 py-3 text-sm font-medium text-white hover:bg-black">
             Connect your agent <ArrowRight size={15} />
@@ -457,6 +463,7 @@ function Products() {
 }
 
 function Pricing() {
+  const holder = useHolderPrice()
   const rows = [
     ['Free', `${FREE_CALLS_PER_DAY} calls a day per IP`, 'No key, no wallet'],
     ['Per call', callPrice(), 'x402 in USDC or USDG, or a prepaid key'],
@@ -475,7 +482,11 @@ function Pricing() {
           </div>
         ))}
       </div>
-      <p className="mt-6 text-sm text-muted">Holders of 2,000,000 $EQUITO or more pay half on every paid call.</p>
+      {holder && (
+        <p className="mt-6 text-sm text-muted">
+          Holders of {holder.minTokens} $EQUITO or more pay {holder.discountPct}% less on every paid call.
+        </p>
+      )}
     </section>
   )
 }
@@ -483,28 +494,37 @@ function Pricing() {
 // Fades a panel image into the panel on its left edge, so text on the left stays clean.
 const PANEL_FADE = 'linear-gradient(to right, transparent, black 35%)'
 
-// The $EQUITO panel. Before launch it says what the token will do; the contract row appears once TOKEN_ADDRESS is set.
-function Token({ address }: { address: string }) {
-  const [copied, setCopied] = useState(false)
+// The $EQUITO panel. Before launch: where the contract will appear. After: the contract, and the holder price only
+// while the API really charges holders less (GET /v1/pricing), so no utility is announced before it is switched on.
+function tokenPanelText(holder: HolderPrice): { title: string; body: string } {
+  if (holder) {
+    return {
+      title: `Hold it, and every paid call costs ${holder.discountPct}% less.`,
+      body: `Wallets holding ${holder.minTokens} $EQUITO pay ${holder.discountPct}% less for every paid API call, checked live on each call.`,
+    }
+  }
+  if (TOKEN_LIVE) {
+    return { title: 'The Equito token, on Elysium.', body: 'The contract on this site is the only Equito token. Any other address is not us.' }
+  }
+  return {
+    title: '$EQUITO launches on Montra, on Elysium.',
+    body: 'Its contract address will show here, in the hero and on its own page. Until then no token is official.',
+  }
+}
+
+function Token() {
+  const { title, body } = tokenPanelText(useHolderPrice())
   return (
     <section className="mx-auto max-w-7xl px-4 pb-24 sm:px-8">
       <div className="relative grid min-h-[340px] overflow-hidden rounded-3xl bg-[#f1f2f3] md:grid-cols-2">
         <div className="relative z-10 flex flex-col justify-center p-8 sm:p-12">
           <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted">// $EQUITO</p>
-          <h2 className="mt-4 text-4xl font-semibold tracking-[-0.03em] sm:text-5xl">Hold it, and every paid call costs half.</h2>
-          <p className="mt-4 max-w-md text-muted">
-            Wallets holding 2,000,000 $EQUITO pay half for every paid API call, checked live on each call.
-            {address ? '' : ' The token launches on Montra, on Elysium.'}
-          </p>
-          {address && (
-            <button
-              onClick={() => navigator.clipboard.writeText(address).then(() => setCopied(true))}
-              className="mt-7 flex w-fit items-center gap-3 rounded-xl border border-line bg-white px-4 py-3 font-mono text-sm"
-            >
-              <span className="rounded-md bg-ink px-2 py-1 text-xs text-white">CA</span>
-              {address.slice(0, 6)}…{address.slice(-4)}
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-            </button>
+          <h2 className="mt-4 text-4xl font-semibold tracking-[-0.03em] sm:text-5xl">{title}</h2>
+          <p className="mt-4 max-w-md text-muted">{body}</p>
+          {TOKEN_LIVE && (
+            <a href="/token" className="mt-7 inline-flex w-fit items-center gap-2 rounded-lg bg-ink px-5 py-3 text-sm font-medium text-white hover:bg-black">
+              Contract and links <ArrowRight size={15} />
+            </a>
           )}
         </div>
         <img
