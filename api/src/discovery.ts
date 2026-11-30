@@ -3,12 +3,14 @@
 // Links use the origin the request came in on, so the same build works on api.equito.pro and the temporary host.
 import { SITE_URL } from "./hosts.ts";
 import { MAX_SPREAD_PCT } from "./robinhood.ts";
-import { DEFAULT_FACILITATOR, FREE_CALLS_PER_DAY, NETWORK, UNIT_AMOUNT, UNIT_USD, USDG, X402_VERSION, amountFor, railsFor, requirementsFor, callPrice, type RailEnv } from "./x402.ts";
+import { BASE_NETWORK, BASE_USDC, DEFAULT_FACILITATOR, FREE_CALLS_PER_DAY, NETWORK, PAYAI_FACILITATOR, UNIT_AMOUNT, UNIT_USD, USDG, X402_VERSION, amountFor, railsFor, requirementsFor, callPrice, type RailEnv } from "./x402.ts";
+import { ELYSIUM_USDC } from "./elysium-tokens.ts";
+import { KEY_HEADER } from "./deposits.ts";
 import { json } from "./http.ts";
 
 const VERSION = "0.2.0";
 export const DESCRIPTION =
-  `Stock token data for AI agents on Robinhood Chain (chain 4663): every token, live prices, the DEX premium over the real stock, pool depth, candles, wallet portfolios, corporate actions, Uniswap quotes and unsigned trades. ${FREE_CALLS_PER_DAY} free calls a day per IP, then ${callPrice()} a call in USDG over x402. Equito never holds keys, signs or sends a transaction.`;
+  `Stock token data for AI agents on Robinhood Chain (chain 4663) and Elysium (chain 99901): every token, live prices, the DEX premium over the real stock or its Hyperliquid perp, pool depth, candles, wallet portfolios, corporate actions, new launches, quotes and unsigned trades. ${FREE_CALLS_PER_DAY} free calls a day per IP, then ${callPrice()} a call over x402 (USDC on Base or USDG on Robinhood Chain) or from a prepaid key. Equito never holds keys, signs or sends a transaction.`;
 
 type Param = { name: string; in: "path" | "query"; required: boolean; description: string; example: string; enum?: string[] };
 export type Entry = {
@@ -198,7 +200,7 @@ export function llmsTxt(origin: string): string {
 > ${DESCRIPTION}
 
 ## Connect
-- REST: ${origin}/v1 (CORS open, no API key, no signup)
+- REST: ${origin}/v1 (CORS open, no signup; a prepaid key is optional)
 - Remote MCP (POST, stateless JSON-RPC): ${origin}/mcp
 - OpenAPI 3.1: ${origin}/openapi.json
 - x402 listing: ${origin}/.well-known/x402
@@ -209,25 +211,37 @@ export function llmsTxt(origin: string): string {
 \`\`\`bash
 curl ${origin}/v1/stats/NVDA
 curl "${origin}/v1/quote?symbol=NVDA&side=buy&amount=100"
+curl ${origin}/v1/elysium/stats/NVDA
 \`\`\`
 
 ## Endpoints
 ${lines}
-- GET ${origin}/v1/pricing: free. Price, free calls, asset, network, payTo, facilitator, holder price.
+- GET ${origin}/v1/pricing: free. Price, free calls, every payment option (rails), the deposit address for prepaid keys, holder price.
+- POST ${origin}/v1/keys, POST ${origin}/v1/keys/rotate, GET ${origin}/v1/keys/me: free. Prepaid keys, see below.
 - GET ${origin}/v1/holder?address=0x...: free. Does this wallet get the holder price right now (live balance read)? 404 holder_price_off until $EQUITO launches.
 
 ## Paying (x402 v${X402_VERSION})
 - ${FREE_CALLS_PER_DAY} free calls per caller IP per UTC day (header x-free-calls-left), counted only when the answer is 2xx.
-- After that a call answers 402 with the terms in the body and, base64, in the PAYMENT-REQUIRED header: ${UNIT_AMOUNT} base units of USDG (${USDG}, 6 decimals) = ${priceText(1)} per call, scheme exact, network ${NETWORK}, facilitator ${DEFAULT_FACILITATOR}. trade/build costs 2 calls.
-- Sign what the 402 asks for and repeat the call with the base64 payload in PAYMENT-SIGNATURE. You are charged only when the answer is 2xx; the answer then carries PAYMENT-RESPONSE with the transaction.
+- After that a call answers 402 with the terms in the body and, base64, in the PAYMENT-REQUIRED header: ${priceText(1)} per call (trade/build costs 2 calls), scheme exact. accepts lists each option; sign ONE:
+  - USDC on Base: ${UNIT_AMOUNT} base units of ${BASE_USDC} (6 decimals), network ${BASE_NETWORK}, facilitator ${PAYAI_FACILITATOR}.
+  - USDG on Robinhood Chain, when offered: ${UNIT_AMOUNT} base units of ${USDG} (6 decimals), network ${NETWORK}, facilitator ${DEFAULT_FACILITATOR}.
+- Repeat the call with the base64 payload in PAYMENT-SIGNATURE. You are charged only when the answer is 2xx; the answer then carries PAYMENT-RESPONSE with the transaction.
 - ${origin}${PAID_PREFIX}/... is the same API with no free tier: it answers 402 until paid (this is what the x402 listing points at).
 - Holders of the $EQUITO token pay half once the token is live: send x-holder: <your address> and pay from that address.
+
+## Prepaid key
+- Send USDC on Elysium (${ELYSIUM_USDC}, 6 decimals) to the deposit address in GET /v1/pricing (deposit.sendTo).
+- POST /v1/keys {"txHash", "signature"}, where the sending wallet personal_signs "Equito deposit <txHash in lowercase>". The answer holds the key (eq_ + 64 hex) once; Equito stores only its hash.
+- Send the key as ${KEY_HEADER} (or Authorization: Bearer eq_...). Each call is charged from the balance at the same price; x-balance-usd shows what is left; GET /v1/keys/me reads it. More deposits from the same wallet top it up.
+- The balance never expires and is not refunded.
+- Lost key: POST /v1/keys/rotate {"timestamp", "signature"} signing "Equito new key <timestamp>" (unix ms, within 10 minutes, each timestamp once). The old key stops working.
 
 ## Numbers
 - tokenPrice is Robinhood's price for one token (the middle of its own token bid/ask, already times the multiplier). It is null when the bid/ask spread (spreadPct) is wider than ${MAX_SPREAD_PCT}%, which happens outside US market hours; priceNote then says so.
 - dexPrice is the deepest Uniswap v3 USDG pool. A pool counts only with in-range liquidity, both tokens inside and a price within 10x of Robinhood's.
 - premiumPct = dexPrice / tokenPrice - 1, in percent. Positive means the token costs more on chain. null whenever tokenPrice is null.
 - /stats and /history come from a collector that runs about once an hour; every answer says when (updatedAt).
+- Elysium: priceUsd is the deepest trusted pool (quoted in USDC, HYPE or WHYPE); premiumPct is that price against the Hyperliquid xyz perp mark. Only tokens on Equito's list are priced, so copycat contracts never show up. Elysium history, alerts and launches come from Equito's own cron every 10 minutes.
 
 ## Safety
 Equito never holds keys and never signs or sends anything. trade/build returns unsigned transactions; check them before you sign. Data, not investment advice.
@@ -279,7 +293,7 @@ export function agentCard(origin: string) {
     skills: CATALOG.filter((e) => e.units > 0).map((e) => ({
       id: e.tool,
       name: e.tool.replace(/_/g, " "),
-      description: `${e.summary} ${e.method} /v1${e.path}. ${FREE_CALLS_PER_DAY} free calls a day per IP, then ${priceText(e.units)} in USDG over x402.`,
+      description: `${e.summary} ${e.method} /v1${e.path}. ${FREE_CALLS_PER_DAY} free calls a day per IP, then ${priceText(e.units)} over x402 (USDC on Base or USDG) or from a prepaid key.`,
       tags: ["robinhood-chain", "stock-tokens", "x402", ...(tags[e.tool] ?? [])],
       examples: [`${e.method} ${origin}/v1${e.example}`],
       inputModes: ["application/json"],
@@ -300,20 +314,27 @@ export function openApi(origin: string) {
         ...(e.params ?? []).map((p) => ({ name: p.name, in: p.in, required: p.required, description: p.description, schema: { type: "string", ...(p.enum ? { enum: p.enum } : {}) }, example: p.example })),
         { name: "PAYMENT-SIGNATURE", in: "header", required: false, description: "base64 x402 v2 payment payload (after the free calls)", schema: str },
         { name: "x-holder", in: "header", required: false, description: "Your address, for the holder price once $EQUITO is live", schema: str },
+        { name: KEY_HEADER, in: "header", required: false, description: "A prepaid key (eq_ + 64 hex) from POST /v1/keys; the call is charged from its balance", schema: str },
       ],
       ...(e.body ? { requestBody: { required: true, content: { "application/json": { schema: e.body } } } } : {}),
-      ...(e.units > 0 ? { "x-payment": { protocol: "x402", version: X402_VERSION, scheme: "exact", network: NETWORK, asset: USDG, amount: amountFor(e.units), priceUsd: UNIT_USD * e.units, freeCallsPerDay: FREE_CALLS_PER_DAY } } : {}),
+      ...(e.units > 0 ? {
+        "x-payment": {
+          protocol: "x402", version: X402_VERSION, scheme: "exact", amount: amountFor(e.units), priceUsd: UNIT_USD * e.units, freeCallsPerDay: FREE_CALLS_PER_DAY,
+          // Every rail Equito can offer; the 402 answer lists the ones live right now.
+          options: [{ network: BASE_NETWORK, asset: BASE_USDC }, { network: NETWORK, asset: USDG }],
+        },
+      } : {}),
       responses: {
         "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } },
         "400": { description: "Invalid input", content: { "application/json": { schema: errorRef } } },
         "402": { description: "Payment required (x402 v2). Same JSON base64 in the PAYMENT-REQUIRED header.", headers: { "PAYMENT-REQUIRED": { schema: str } } },
         "404": { description: "Unknown symbol or no pool", content: { "application/json": { schema: errorRef } } },
-        "502": { description: "An upstream (Robinhood or the chain) could not be read; nothing charged", content: { "application/json": { schema: errorRef } } },
+        "502": { description: "An upstream (Robinhood, Hyperliquid, DexScreener or the chain) could not be read; nothing charged", content: { "application/json": { schema: errorRef } } },
       },
     };
     paths["/v1" + e.path] = { ...(paths["/v1" + e.path] ?? {}), [e.method.toLowerCase()]: op };
   }
-  paths["/v1/pricing"] = { get: { operationId: "get_pricing", summary: "Price, free calls, asset, network, payTo, facilitator, holder price. Free.", responses: { "200": { description: "OK" } } } };
+  paths["/v1/pricing"] = { get: { operationId: "get_pricing", summary: "Price, free calls, every payment option, the deposit address for prepaid keys, holder price. Free.", responses: { "200": { description: "OK" } } } };
   return {
     openapi: "3.1.0",
     info: { title: "Equito API", version: VERSION, description: DESCRIPTION },

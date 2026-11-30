@@ -45,9 +45,9 @@ function inputSchema(e: Entry): Schema {
 const priceNote = (e: Entry) => (e.units === 1 ? "1 call" : `${e.units} calls`);
 export const TOOLS = CATALOG.map((e) => ({
   name: e.tool,
-  description: e.units === 0 ? e.summary : `${e.summary} Costs ${priceNote(e)} (${FREE_CALLS_PER_DAY} free a day, then ${callPrice()} each in USDG over x402).`,
+  description: e.units === 0 ? e.summary : `${e.summary} Costs ${priceNote(e)} (${FREE_CALLS_PER_DAY} free a day, then ${callPrice()} each over x402 in USDC on Base or USDG, or from a prepaid key in api_key).`,
   inputSchema: inputSchema(e),
-})).concat([{ name: "get_pricing", description: "Price per call, free calls per day, asset, network, payTo and facilitator. Free.", inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false } }]);
+})).concat([{ name: "get_pricing", description: "Price per call, free calls per day, every payment option and the deposit address for prepaid keys. Free.", inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false } }]);
 
 const ok = (id: Id, result: unknown) => ({ jsonrpc: "2.0", id, result });
 const err = (id: Id, code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
