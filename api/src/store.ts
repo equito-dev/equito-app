@@ -191,14 +191,19 @@ export async function getHistory(db: D1Like | undefined, symbol: string, url: UR
 const ADDR = /^0x[0-9a-f]{40}$/;
 const cleanText = (v: unknown) => (typeof v === "string" && v.length <= 64 ? v : null);
 
+// The database behind a collector door, once the request carries the right INGEST_KEY.
+export function ingestDb(db: D1Like | undefined, ingestKey: string | undefined, req: Request): D1Like {
+  if (!db || !ingestKey) throw new ApiError(503, "ingest_off", "Snapshots are not set up on this server.");
+  if (!sameKeyOk(req, ingestKey)) throw new ApiError(401, "unauthorized", "Wrong or missing key.");
+  return db;
+}
 export function sameKeyOk(req: Request, ingestKey: string | undefined): boolean {
   const auth = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   return !!ingestKey && sameKey(auth, ingestKey);
 }
 
 export async function postLaunches(db: D1Like | undefined, ingestKey: string | undefined, req: Request, now: () => number): Promise<Response> {
-  if (!db || !ingestKey) throw new ApiError(503, "ingest_off", "Snapshots are not set up on this server.");
-  if (!sameKeyOk(req, ingestKey)) throw new ApiError(401, "unauthorized", "Wrong or missing key.");
+  const d1 = ingestDb(db, ingestKey, req);
   const raw = await req.text();
   if (raw.length > 1_000_000) throw new ApiError(413, "body_too_large", "Send at most about 1 MB per chunk.");
   let body: { launches?: unknown };
@@ -219,12 +224,12 @@ export async function postLaunches(db: D1Like | undefined, ingestKey: string | u
     })
     .filter((l): l is NonNullable<typeof l> => l !== null);
   if (list.length === 0 || list.length > 500) throw new ApiError(400, "invalid_launches", "Send 1 to 500 launches.");
-  const stmt = db.prepare(
+  const stmt = d1.prepare(
     `INSERT INTO launches (token, pool, creator, block, created_at, symbol, name, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(token) DO UPDATE SET symbol = COALESCE(excluded.symbol, launches.symbol), name = COALESCE(excluded.name, launches.name)`,
   );
   const seen = now();
-  await db.batch(list.map((l) => stmt.bind(l.token, l.pool, l.creator, l.block, l.createdAt, l.symbol, l.name, seen)));
+  await d1.batch(list.map((l) => stmt.bind(l.token, l.pool, l.creator, l.block, l.createdAt, l.symbol, l.name, seen)));
   return json(200, { ok: true, launches: list.length });
 }
 
@@ -232,9 +237,8 @@ export async function postLaunches(db: D1Like | undefined, ingestKey: string | u
 // run looks up block times and names for new launches only; rescanning the whole 26-hour window every run was about
 // 1,400 chain calls and hit every node's rate limit (2026-11-29).
 export async function getLaunchCursor(db: D1Like | undefined, ingestKey: string | undefined, req: Request): Promise<Response> {
-  if (!db || !ingestKey) throw new ApiError(503, "ingest_off", "Snapshots are not set up on this server.");
-  if (!sameKeyOk(req, ingestKey)) throw new ApiError(401, "unauthorized", "Wrong or missing key.");
-  const row = await db.prepare("SELECT MAX(block) AS block FROM launches").first<{ block: number | null }>();
+  const d1 = ingestDb(db, ingestKey, req);
+  const row = await d1.prepare("SELECT MAX(block) AS block FROM launches").first<{ block: number | null }>();
   return json(200, { lastBlock: row?.block ?? null });
 }
 

@@ -17,14 +17,14 @@ import { getStatus } from "./status.ts";
 import { HOLDER_DISCOUNT_PCT, holderBalance } from "./holder.ts";
 import { claimDeposit, keyInfo, rotateKey } from "./deposits.ts";
 import { Hyperliquid } from "./hyperliquid.ts";
-import { ElysiumPools } from "./elysium-pools.ts";
+import { ElysiumPools, storedPairs } from "./elysium-pools.ts";
 import type { Readers } from "./elysium.ts";
 import {
   elysiumChain, elysiumTicker, getElysiumAsset, getElysiumPortfolio, getElysiumPrice, getElysiumStats, listElysiumAssets, listElysiumStats,
 } from "./elysium-routes.ts";
-import { getElysiumLaunches, scanMontra } from "./elysium-launches.ts";
-import { elysiumAlertSymbol, getElysiumBoard, getElysiumHistory, snapshotElysium } from "./elysium-store.ts";
-import { getElysiumQuote, postElysiumTradeBuild } from "./elysium-swap.ts";
+import { getElysiumCursor, getElysiumLaunches, postElysiumLaunches } from "./elysium-launches.ts";
+import { elysiumAlertSymbol, getElysiumBoard, getElysiumHistory, postElysiumPairs, postElysiumPoolKeys } from "./elysium-store.ts";
+import { getElysiumQuote, postElysiumTradeBuild, storedKeys, type KeyLookup } from "./elysium-swap.ts";
 
 export { FreeTier };
 
@@ -34,7 +34,7 @@ export { FreeTier };
 // ELYSIUM_RPC_URLS: comma list of private Elysium nodes for deposit claims; the public node is the last resort.
 export type Env = MeterEnv & { RPC_URLS?: string; RPC_URL?: string; DB?: D1Like; INGEST_KEY?: string; CONTACT_EMAIL?: string };
 
-type Ctx = { rh: Robinhood; chain: Chain; elysium: () => Chain; ely: Readers; req: Request; url: URL; now: () => number; db?: D1Like; edgar: Edgar; contact?: string };
+type Ctx = { rh: Robinhood; chain: Chain; elysium: () => Chain; ely: Readers; keys: KeyLookup; req: Request; url: URL; now: () => number; db?: D1Like; edgar: Edgar; contact?: string };
 type Route = { units: number; run: (c: Ctx) => Promise<Response> };
 
 export const ENDPOINTS = [
@@ -56,7 +56,7 @@ function match(method: string, path: string): Route | null {
     if (path === "/v1/trade/build") return { units: 2, run: (c) => postTradeBuild(c.rh, c.chain, c.req, c.now) };
     if (path === "/v1/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, async (s) => (await c.rh.asset(s)) !== null) };
     if (path === "/v1/elysium/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, elysiumAlertSymbol, "elysium") };
-    if (path === "/v1/elysium/trade/build") return { units: 2, run: (c) => postElysiumTradeBuild(c.elysium(), c.ely.pools, c.req, c.now) };
+    if (path === "/v1/elysium/trade/build") return { units: 2, run: (c) => postElysiumTradeBuild(c.elysium(), c.ely.pools, c.keys, c.req, c.now) };
     return null;
   }
   if (method !== "GET") return null;
@@ -91,7 +91,7 @@ function match(method: string, path: string): Route | null {
 function matchElysium(path: string): Route | null {
   if (path === "/assets") return { units: 1, run: () => listElysiumAssets() };
   if (path === "/stats") return { units: 1, run: (c) => listElysiumStats(c.url, c.ely) };
-  if (path === "/quote") return { units: 1, run: (c) => getElysiumQuote(c.elysium(), c.ely.pools, c.url) };
+  if (path === "/quote") return { units: 1, run: (c) => getElysiumQuote(c.elysium(), c.ely.pools, c.keys, c.url) };
   if (path === "/launches") return { units: 1, run: (c) => getElysiumLaunches(c.db, c.url, c.now) };
   const m = path.match(/^\/(assets|prices|stats|history|portfolio|research)\/([^/]+)$/);
   if (!m) return null;
@@ -135,26 +135,15 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
   // One registry client per isolate, so its cache is shared by every request this isolate serves.
   const rh = new Robinhood(deps.fetch, now);
   const edgar = new Edgar(deps.fetch, now);
-  const ely: Readers = { hl: new Hyperliquid(deps.fetch, now), pools: new ElysiumPools(deps.fetch, now), now };
-  // The cron (wrangler.jsonc triggers): Elysium snapshot + alerts, sharing this isolate's readers and caches, and the
-  // Montra launch scan. Each runs even when the other fails; a failure is reported as its message.
-  const cron = async (env: Env) => {
-    if (!env.DB) return null;
-    const [snapshot, launches] = await Promise.allSettled([
-      snapshotElysium(env.DB, ely, deps.fetch, now),
-      scanMontra(env.DB, elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), now),
-    ]);
-    const why = (r: PromiseRejectedResult) => (r.reason instanceof Error ? r.reason.message : "unknown");
-    const errors: string[] = [];
-    if (snapshot.status === "rejected") errors.push(`snapshot: ${why(snapshot)}`);
-    if (launches.status === "rejected") errors.push(`launches: ${why(launches)}`);
-    return {
-      snapshot: snapshot.status === "fulfilled" ? snapshot.value : null,
-      launches: launches.status === "fulfilled" ? launches.value : null,
-      errors,
-    };
+  // Elysium readers, one set per isolate so their caches are shared. Hyperliquid is read live; the DexScreener answers
+  // come from D1, where the GitHub collector puts them (DexScreener refuses Cloudflare Workers).
+  const hl = new Hyperliquid(deps.fetch, now);
+  let ely: { db: D1Like | undefined; readers: Readers } | null = null;
+  const elyFor = (env: Env): Readers => {
+    if (!ely || ely.db !== env.DB) ely = { db: env.DB, readers: { hl, pools: new ElysiumPools({ source: storedPairs(env.DB, now), now }), now } };
+    return ely.readers;
   };
-  return Object.assign(handle, { cron });
+  return handle;
   async function handle(req: Request, env: Env): Promise<Response> {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(req.url);
@@ -193,6 +182,11 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
     }
     if (req.method === "POST" && path === "/internal/launches") return safe(() => postLaunches(env.DB, env.INGEST_KEY, req, now));
     if (req.method === "GET" && path === "/internal/launches") return safe(() => getLaunchCursor(env.DB, env.INGEST_KEY, req));
+    // Elysium, from the same collector: DexScreener answers (then the snapshot and alerts), v4 PoolKeys, Montra launches.
+    if (req.method === "POST" && path === "/internal/elysium/pairs") return safe(() => postElysiumPairs(env.DB, env.INGEST_KEY, req, elyFor(env), deps.fetch, now));
+    if (req.method === "POST" && path === "/internal/elysium/pool-keys") return safe(() => postElysiumPoolKeys(env.DB, env.INGEST_KEY, req));
+    if (req.method === "GET" && path === "/internal/elysium/cursor") return safe(() => getElysiumCursor(env.DB, env.INGEST_KEY, req));
+    if (req.method === "POST" && path === "/internal/elysium/launches") return safe(() => postElysiumLaunches(env.DB, env.INGEST_KEY, req, now));
     // Reading or deleting an alert is free: the id is the key.
     const alertId = path.match(/^\/v1\/alerts\/([^/]+)$/)?.[1];
     if (alertId && req.method === "GET") return safe(() => getAlert(env.DB, alertId));
@@ -207,7 +201,7 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
     const chain = new Chain(urls, deps.fetch);
     const cfg = holderConfig(env);
     const isHolder = cfg ? holderCheck(urls[0], cfg, deps.fetch) : undefined;
-    const ctx: Ctx = { rh, chain, elysium: () => elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), ely, req, url, now, db: env.DB, edgar, contact: env.CONTACT_EMAIL };
+    const ctx: Ctx = { rh, chain, elysium: () => elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), ely: elyFor(env), keys: storedKeys(env.DB), req, url, now, db: env.DB, edgar, contact: env.CONTACT_EMAIL };
     return safe(() => meter(req, env, route.units, () => safe(() => route.run(ctx)), { fetch: deps.fetch, now, isHolder }, paidOnly));
   }
 }
@@ -217,18 +211,5 @@ const app = createApp({ fetch: (input, init) => fetch(input, init) });
 export default {
   fetch(req: Request, env: Env): Promise<Response> {
     return app(req, env);
-  },
-  scheduled(_controller: unknown, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): void {
-    ctx.waitUntil(
-      app.cron(env).then(
-        (r) => {
-          if (!r) return;
-          const s = r.snapshot;
-          console.log("elysium cron", JSON.stringify({ snapshot: s && { tokens: s.tokens, points: s.points, unavailable: s.unavailable, alerts: s.alerts }, launches: r.launches }));
-          for (const e of r.errors) console.error("elysium cron", e);
-        },
-        (e) => console.error("elysium cron", e instanceof Error ? e.message : "unknown"),
-      ),
-    );
   },
 };

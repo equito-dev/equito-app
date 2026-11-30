@@ -142,7 +142,7 @@ export const CATALOG: Entry[] = [
     },
   },
   {
-    method: "GET", path: "/elysium/history/{symbol}", summary: "Candles of one Elysium token's pool price from Equito's own snapshots (every 10 minutes), with the perp mark and liquidity at the end of each bucket. Takes a token symbol (wNVDAx); a ticker with several issuers answers 400 with the choices.", units: 1, tool: "elysium_get_history", example: "/elysium/history/wNVDAx?interval=1h&days=7",
+    method: "GET", path: "/elysium/history/{symbol}", summary: "Candles of one Elysium token's pool price from Equito's own snapshots (a collector run about every 15 minutes, sometimes later), with the perp mark and liquidity at the end of each bucket. Takes a token symbol (wNVDAx); a ticker with several issuers answers 400 with the choices.", units: 1, tool: "elysium_get_history", example: "/elysium/history/wNVDAx?interval=1h&days=7",
     params: [
       { name: "symbol", in: "path", required: true, description: "An Elysium token symbol, e.g. wNVDAx", example: "wNVDAx" },
       { name: "interval", in: "query", required: false, description: "1h (default), 4h or 1d", example: "1h", enum: ["1h", "4h", "1d"] },
@@ -150,14 +150,14 @@ export const CATALOG: Entry[] = [
     ],
   },
   {
-    method: "GET", path: "/elysium/launches", summary: "Newest Montra launches on Elysium (token, ticker, v4 pool id, creator, quote, time), each with what the launch transaction's own buy spent and the share of supply it got, whether fees are locked, and how many launches in the window reuse its ticker or come from its creator. Read every 10 minutes.", units: 1, tool: "elysium_list_launches", example: "/elysium/launches?hours=24&limit=50",
+    method: "GET", path: "/elysium/launches", summary: "Newest Montra launches on Elysium (token, ticker, v4 pool id, creator, quote, time), each with what the launch transaction's own buy spent and the share of supply it got, whether fees are locked, and how many launches in the window reuse its ticker or come from its creator. Read by the collector about every 15 minutes, sometimes later.", units: 1, tool: "elysium_list_launches", example: "/elysium/launches?hours=24&limit=50",
     params: [
       { name: "hours", in: "query", required: false, description: "1 to 168, default 24", example: "24" },
       { name: "limit", in: "query", required: false, description: "1 to 200, default 50", example: "50" },
     ],
   },
   {
-    method: "POST", path: "/elysium/alerts", summary: "A 7-day webhook alert on one Elysium token, checked every 10 minutes: when its metric crosses your value, Equito POSTs a signed JSON message (equito-signature: t=..,v1=HMAC-SHA256). Read or stop it at /alerts/{id}. Returns the id and the webhook secret once.", units: 1, tool: "elysium_create_alert", example: "/elysium/alerts",
+    method: "POST", path: "/elysium/alerts", summary: "A 7-day webhook alert on one Elysium token, checked on every collector run (about every 15 minutes): when its metric crosses your value, Equito POSTs a signed JSON message (equito-signature: t=..,v1=HMAC-SHA256). Read or stop it at /alerts/{id}. Returns the id and the webhook secret once.", units: 1, tool: "elysium_create_alert", example: "/elysium/alerts",
     body: {
       type: "object",
       required: ["symbol", "metric", "op", "value", "webhookUrl"],
@@ -241,7 +241,7 @@ ${lines}
 - dexPrice is the deepest Uniswap v3 USDG pool. A pool counts only with in-range liquidity, both tokens inside and a price within 10x of Robinhood's.
 - premiumPct = dexPrice / tokenPrice - 1, in percent. Positive means the token costs more on chain. null whenever tokenPrice is null.
 - /stats and /history come from a collector that runs about once an hour; every answer says when (updatedAt).
-- Elysium: priceUsd is the deepest trusted pool (quoted in USDC, HYPE or WHYPE); premiumPct is that price against the Hyperliquid xyz perp mark. Only tokens on Equito's list are priced, so copycat contracts never show up. Elysium history, alerts and launches come from Equito's own cron every 10 minutes.
+- Elysium: priceUsd is the deepest trusted pool (quoted in USDC, HYPE or WHYPE); premiumPct is that price against the Hyperliquid xyz perp mark. Only tokens on Equito's list are priced, so copycat contracts never show up. Elysium pools, history, alerts and launches come from Equito's collector, which runs about every 15 minutes (GitHub sometimes starts it later); pool prices older than 3 hours are not served.
 
 ## Safety
 Equito never holds keys and never signs or sends anything. trade/build returns unsigned transactions; check them before you sign. Data, not investment advice.
