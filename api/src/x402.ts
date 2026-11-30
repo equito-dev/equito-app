@@ -6,7 +6,8 @@
 // Rails (ways to pay), all scheme "exact" with an EIP-3009 signed transfer, the facilitator pays the gas:
 // - USDC on Base (eip155:8453) through PayAI: no key or signup. PayAI bills the payTo wallet per settled payment
 //   ($0.00142 on 2026-11-30) after 1,000 free credits; /settle answers free_tier_exhausted when they run out.
-// - USDG on Robinhood Chain (eip155:4663) through Priors: needs PRIORS_API_KEY. Goes away with Robinhood Chain.
+// - USDG on Robinhood Chain (eip155:4663) through Priors: needs PRIORS_API_KEY. Kept as a payment option after the
+//   Robinhood Chain data was switched off (owner's decision 2026-11-30).
 // The 402 lists every rail that is set up; the buyer signs one and echoes it as `accepted`, which picks the facilitator.
 // Elysium USDC has no EIP-3009, so Elysium payers use a prepaid API key instead (deposits.ts).
 export const X402_VERSION = 2;

@@ -1,6 +1,6 @@
 // Holder price: wallets holding at least HOLDER_MIN of $EQUITO pay half for paid calls.
 // Off until the owner sets HOLDER_TOKEN (the token's address) and HOLDER_MIN (whole base units, as a string): the token
-// launches on Pons only after the product is live. The free tier is the same for everyone.
+// launches on Montra (Elysium) only after the product is live. The free tier is the same for everyone.
 //
 // How a caller claims it: send header `x-holder: <your address>`. We read balanceOf(address) live on the 402 quote and
 // again on the paid retry, and quote half when it is enough. The payment must then come from that same address (the

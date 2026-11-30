@@ -1,9 +1,8 @@
 name: collector
 
-# Every stock token's Robinhood price and Uniswap v3 pools, sent to the API's D1 database (POST /internal/snapshot).
-# Feeds GET /v1/stats (all tokens), GET /v1/history (candles) and the fallback when the chain cannot be read live.
-# Then Elysium (collector/elysium.ts): DexScreener pools, v4 PoolKeys and Montra launches, which Cloudflare Workers
-# cannot read themselves, sent to POST /internal/elysium/...
+# Elysium (collector/elysium.ts): DexScreener pools, v4 PoolKeys and Montra launches, which Cloudflare Workers cannot
+# read themselves, sent to the API's D1 database through POST /internal/elysium/... They feed the Elysium stats,
+# history, alerts, launches and quotes.
 # GitHub often starts scheduled runs late (about hourly in practice); every run stands on its own, so nothing is lost.
 on:
   schedule:
@@ -35,6 +34,5 @@ jobs:
         run: node collector/run.ts
         env:
           INGEST_KEY: ${{ secrets.INGEST_KEY }}
-          RPC_URLS: ${{ secrets.RPC_URLS }}
           ELYSIUM_RPC_URLS: ${{ secrets.ELYSIUM_RPC_URLS }}
           API_BASE: ${{ vars.API_BASE }}

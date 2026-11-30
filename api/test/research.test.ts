@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import { createApp, type Env } from "../src/worker.ts";
 import { latest } from "../src/research.ts";
 
-const NVDA = "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC";
-const SPY = "0x00000000000000000000000000000000000005b1";
 
 const FACTS = {
   facts: {
@@ -30,12 +28,6 @@ function fakeFetch() {
   const secCalls: { url: string; ua: string }[] = [];
   const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.endsWith("/rhj/assets")) {
-      return Response.json({ assets: [
-        { tokenSymbol: "NVDA", deployments: [{ contractAddress: NVDA, chainId: 4663 }], currentMultiplier: 1 },
-        { tokenSymbol: "SPY", deployments: [{ contractAddress: SPY, chainId: 4663 }], currentMultiplier: 1 },
-      ] });
-    }
     if (url.includes("sec.gov")) {
       secCalls.push({ url, ua: (init?.headers as Record<string, string>)["user-agent"] });
       if (url.endsWith("company_tickers.json")) return Response.json({ "0": { cik_str: 1045810, ticker: "NVDA", title: "NVIDIA CORP" } });
@@ -71,16 +63,16 @@ test("latest() takes the newest full year from a 10-K and a real quarter from a 
 
 test("research is off without CONTACT_EMAIL and never calls SEC then", async () => {
   const { f, secCalls } = fakeFetch();
-  const res = await createApp({ fetch: f })(get("/v1/research/NVDA"), {});
+  const res = await createApp({ fetch: f })(get("/v1/elysium/research/NVDA"), {});
   assert.equal(res.status, 503);
   assert.equal(((await res.json()) as any).error.code, "research_off");
   assert.equal(secCalls.length, 0);
 });
 
-test("GET /v1/research/{symbol} gives the company, its figures and recent filings, asking SEC with the contact", async () => {
+test("GET /v1/elysium/research/{symbol} gives the company, its figures and recent filings, asking SEC with the contact", async () => {
   const { f, secCalls } = fakeFetch();
   const env: Env = { CONTACT_EMAIL: "hello@equito.pro" };
-  const res = await createApp({ fetch: f })(get("/v1/research/nvda?filings=5"), env);
+  const res = await createApp({ fetch: f })(get("/v1/elysium/research/wNVDAx?filings=5"), env);
   assert.equal(res.status, 200);
   const b = (await res.json()) as any;
   assert.equal(b.cik, "0001045810");
@@ -99,8 +91,8 @@ test("an ETF with no SEC filer is a 404, and so is a symbol that is not a stock 
   const { f } = fakeFetch();
   const app = createApp({ fetch: f });
   const env: Env = { CONTACT_EMAIL: "hello@equito.pro" };
-  const etf = await app(get("/v1/research/SPY"), env);
+  const etf = await app(get("/v1/elysium/research/wSPYx"), env);
   assert.equal(etf.status, 404);
   assert.equal(((await etf.json()) as any).error.code, "no_sec_company");
-  assert.equal(((await (await app(get("/v1/research/ZZZZ"), env)).json()) as any).error.code, "unknown_symbol");
+  assert.equal(((await (await app(get("/v1/elysium/research/ZZZZ"), env)).json()) as any).error.code, "unknown_symbol");
 });

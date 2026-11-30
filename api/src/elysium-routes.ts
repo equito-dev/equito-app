@@ -1,5 +1,5 @@
-// /v1/elysium/...: the Elysium API, beside the Robinhood Chain one until that is switched off (owner's decision
-// 2026-11-30: separate paths, switch only when every endpoint has an Elysium version). Same metering as the rest.
+// /v1/elysium/...: the Elysium API (the only chain since 2026-11-30, when Robinhood Chain data was switched off).
+// Same metering as the rest.
 // A query is a ticker (NVDA: every issuer's token), a token symbol (wNVDAx) or a token address.
 import { erc20Abi, formatUnits, multicall3Abi } from "viem";
 import { Chain, MULTICALL3, nodeList } from "./chain.ts";

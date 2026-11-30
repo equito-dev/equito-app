@@ -1,10 +1,9 @@
-// EVM chain reads (Robinhood Chain, Elysium) over plain JSON-RPC. Many eth_calls go out as ONE batched request (max
+// EVM chain reads (Elysium) over plain JSON-RPC. Many eth_calls go out as ONE batched request (max
 // 100 per batch, the public node's limit), so a whole token's facts cost one round trip. A call that reverts comes back
 // as null, never a guess. viem only encodes and decodes; the transport is our own fetch so tests can hand in a fake.
 import { decodeFunctionResult, encodeFunctionData, multicall3Abi, type Abi } from "viem";
 import { ApiError } from "./http.ts";
 
-export const PUBLIC_RPC = "https://rpc.mainnet.chain.robinhood.com";
 export const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11"; // same address on most chains; on Elysium since launch
 const MAX_BATCH = 100;
 
@@ -16,7 +15,6 @@ export function nodeList(publicRpc: string, ...values: (string | undefined)[]): 
   const list = values.flatMap((v) => (v ?? "").split(",")).map((s) => s.trim()).filter(Boolean);
   return [...new Set([...list, publicRpc])];
 }
-export const rpcUrls = (...values: (string | undefined)[]): string[] => nodeList(PUBLIC_RPC, ...values);
 
 let rotation = 0;
 
@@ -25,8 +23,9 @@ export class Chain {
   private f: typeof fetch;
   private retryWaitMs: number;
   private label: string; // the chain's name in error messages
-  constructor(urls: string | string[], f: typeof fetch, retryWaitMs = 1500, label = "Robinhood Chain") {
-    this.urls = Array.isArray(urls) ? (urls.length ? urls : [PUBLIC_RPC]) : [urls];
+  constructor(urls: string | string[], f: typeof fetch, retryWaitMs = 1500, label = "Elysium") {
+    this.urls = Array.isArray(urls) ? urls : [urls];
+    if (this.urls.length === 0) throw new Error("Chain needs at least one node");
     this.f = f;
     this.retryWaitMs = retryWaitMs;
     this.label = label;

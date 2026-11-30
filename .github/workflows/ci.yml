@@ -1,7 +1,7 @@
 name: ci
 
 # Every pull request and every push to main: API tests and typecheck, SDK tests and build, site typecheck and build.
-# No secrets: every test runs against fakes, nothing reaches the chain, Robinhood or Cloudflare.
+# No secrets: every test runs against fakes, nothing reaches the chain, Hyperliquid, DexScreener or Cloudflare.
 on:
   pull_request:
   push:
