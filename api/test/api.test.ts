@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createApp, FreeTier, type Env } from "../src/worker.ts";
-import { parseAsset, parseQuote } from "../src/robinhood.ts";
 import { BASE_USDC, FREE_CALLS_PER_DAY, USDG, fromBase64, toBase64 } from "../src/x402.ts";
 
 const PAY_TO = "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136";
@@ -9,27 +8,13 @@ const NVDA = "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC";
 const HOLDER = "0x1111111111111111111111111111111111111111";
 const TOKEN = "0x2222222222222222222222222222222222222222";
 
-const ASSETS = {
-  assets: [
-    { tokenSymbol: "NVDA", tokenName: "NVIDIA", deployments: [{ contractAddress: NVDA, chainId: 4663 }], currentMultiplier: "1.5", status: "ACTIVE" },
-    { tokenSymbol: "TSLA", tokenName: "Tesla", deployments: [{ contractAddress: "0x322F0929c4625eD5bAd873c95208D54E1c003b2d", chainId: "eip155:4663" }], currentMultiplier: 1 },
-  ],
-};
+type Calls = { facilitator: string[]; auth: (string | null)[] };
 
-type Calls = { rh: string[]; facilitator: string[]; auth: (string | null)[] };
-
-function fakeFetch(opts: { rhDown?: boolean; verify?: unknown; settle?: unknown[]; balance?: bigint } = {}) {
-  const calls: Calls = { rh: [], facilitator: [], auth: [] };
+function fakeFetch(opts: { verify?: unknown; settle?: unknown[]; balance?: bigint } = {}) {
+  const calls: Calls = { facilitator: [], auth: [] };
   const settles = [...(opts.settle ?? [{ success: true, transaction: "0xabc", network: "eip155:4663", payer: HOLDER }])];
   const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.startsWith("https://api.robinhood.com/rhj")) {
-      calls.rh.push(url);
-      if (opts.rhDown) throw new Error("down");
-      if (url.endsWith("/assets")) return Response.json(ASSETS);
-      if (url.endsWith("/prices/NVDA")) return Response.json({ quotes: [{ tokenSymbol: "NVDA", bid: "100", ask: "102", tokenBid: "150", tokenAsk: "153", dailyHigh: "105", dailyLow: "99", dailyTradingVolume: "1000", isTradingHalt: false, generatedAt: "2026-11-25T10:00:00Z" }] });
-      return new Response("not found", { status: 404 });
-    }
     if (url.includes("facilitator")) {
       calls.facilitator.push(url);
       calls.auth.push(new Headers(init?.headers).get("authorization"));
@@ -61,84 +46,45 @@ function freeNamespace() {
   };
 }
 
+// The Elysium token list is built in, so it is a metered call that needs no upstream.
+const ASSETS_PATH = "/v1/elysium/assets";
+
 const get = (path: string, headers: Record<string, string> = {}) =>
   new Request("https://api.equito.pro" + path, { headers: { "cf-connecting-ip": "203.0.113.7", ...headers } });
 
 const paidEnv = (): Env => ({ FREE: freeNamespace(), X402_PAY_TO: PAY_TO, PRIORS_API_KEY: "test-key", FACILITATOR_URL: "https://facilitator.test" });
 
 async function useFreeCalls(app: ReturnType<typeof createApp>, env: Env) {
-  for (let i = 0; i < FREE_CALLS_PER_DAY; i++) assert.equal((await app(get("/v1/assets"), env)).status, 200);
+  for (let i = 0; i < FREE_CALLS_PER_DAY; i++) assert.equal((await app(get(ASSETS_PATH), env)).status, 200);
 }
 
 function paymentFor(offer: any, from = HOLDER) {
   return toBase64({ x402Version: 2, accepted: offer, payload: { authorization: { from } } });
 }
 
-test("parseAsset reads Robinhood's fields, numbers as strings, and both chain id forms", () => {
-  const a = parseAsset(ASSETS.assets[0])!;
-  assert.equal(a.symbol, "NVDA");
-  assert.equal(a.address, NVDA);
-  assert.equal(a.multiplier, 1.5);
-  assert.equal(parseAsset(ASSETS.assets[1])!.address, "0x322F0929c4625eD5bAd873c95208D54E1c003b2d");
-  assert.equal(parseAsset({ tokenName: "no symbol" }), null);
-});
-
-test("parseQuote needs a positive bid and ask", () => {
-  assert.equal(parseQuote("NVDA", { bid: "100", ask: "102" })!.mid, 101);
-  assert.equal(parseQuote("NVDA", { bid: 0, ask: 1 }), null);
-  assert.equal(parseQuote("NVDA", {}), null);
-  const live = parseQuote("NVDA", { quotes: [{ tokenSymbol: "NVDA", bid: "142.05", ask: "142.07", tokenBid: "142.16", tokenAsk: "142.18" }] })!;
-  assert.equal(live.tokenAsk, 142.18);
-  assert.equal(parseAsset({ tokenSymbol: "AAPL", tokenName: "Apple • Robinhood Token" })!.name, "Apple");
-});
-
-test("GET /v1/assets lists every token, sorted, and counts as a free call", async () => {
+test("GET /v1/elysium/assets lists every listed token and counts as a free call", async () => {
   const { f } = fakeFetch();
-  const res = await createApp({ fetch: f })(get("/v1/assets"), paidEnv());
+  const res = await createApp({ fetch: f })(get(ASSETS_PATH), paidEnv());
   assert.equal(res.status, 200);
-  const body = (await res.json()) as any;
-  assert.equal(body.count, 2);
-  assert.deepEqual(body.assets.map((a: any) => a.symbol), ["NVDA", "TSLA"]);
   assert.equal(res.headers.get("x-free-calls-left"), String(FREE_CALLS_PER_DAY - 1));
-});
-
-test("GET /v1/prices/{symbol} gives the stock mid and the token price (mid x multiplier)", async () => {
-  const { f } = fakeFetch();
-  const res = await createApp({ fetch: f })(get("/v1/prices/nvda"), paidEnv());
-  assert.equal(res.status, 200);
-  const body = (await res.json()) as any;
-  assert.equal(body.symbol, "NVDA");
-  assert.equal(body.stock.mid, 101);
-  assert.equal(body.multiplier, 1.5);
-  assert.equal(body.tokenPrice, 151.5); // Robinhood's token bid/ask (150, 153)
-  assert.equal(body.token.ask, 153);
-  assert.equal(body.stock.dailyHigh, 105);
-});
-
-test("the registry is cached: two calls, one upstream fetch of /assets", async () => {
-  const { f, calls } = fakeFetch();
-  const app = createApp({ fetch: f });
-  const env = paidEnv();
-  await app(get("/v1/assets"), env);
-  await app(get("/v1/assets/TSLA"), env);
-  assert.equal(calls.rh.filter((u) => u.endsWith("/assets")).length, 1);
 });
 
 test("unknown and malformed symbols cost nothing", async () => {
   const { f } = fakeFetch();
   const app = createApp({ fetch: f });
   const env = paidEnv();
-  const unknown = await app(get("/v1/prices/ZZZZ"), env);
+  const unknown = await app(get("/v1/elysium/assets/ZZZZ"), env);
   assert.equal(unknown.status, 404);
   assert.equal(((await unknown.json()) as any).error.code, "unknown_symbol");
-  const bad = await app(get("/v1/assets/" + encodeURIComponent("<script>")), env);
+  const bad = await app(get("/v1/elysium/assets/" + encodeURIComponent("<script>")), env);
   assert.equal(bad.status, 400);
   assert.equal(bad.headers.get("x-free-calls-left"), String(FREE_CALLS_PER_DAY));
 });
 
 test("an upstream outage is a 502 and gives the free slot back", async () => {
-  const { f } = fakeFetch({ rhDown: true });
-  const res = await createApp({ fetch: f })(get("/v1/assets"), paidEnv());
+  // SEC EDGAR is not in the fake, so research finds it unreachable.
+  const { f } = fakeFetch();
+  const res = await createApp({ fetch: f })(get("/v1/elysium/research/NVDA"), { ...paidEnv(), CONTACT_EMAIL: "data@equito.example" });
   assert.equal(res.status, 502);
   assert.equal(((await res.json()) as any).error.code, "upstream_unavailable");
   assert.equal(res.headers.get("x-free-calls-left"), String(FREE_CALLS_PER_DAY));
@@ -149,7 +95,7 @@ test("past the free calls: 402 offering $0.02 in USDC on Base and in USDG on 466
   const app = createApp({ fetch: f });
   const env = paidEnv();
   await useFreeCalls(app, env);
-  const res = await app(get("/v1/assets"), env);
+  const res = await app(get(ASSETS_PATH), env);
   assert.equal(res.status, 402);
   const [base, usdg, ...rest] = (fromBase64(res.headers.get("payment-required")!) as any).accepts;
   assert.equal(rest.length, 0);
@@ -162,7 +108,7 @@ test("without the Priors key only Base is offered; without a pay-to wallet nothi
   const app = createApp({ fetch: f });
   const env: Env = { FREE: freeNamespace(), X402_PAY_TO: PAY_TO };
   await useFreeCalls(app, env);
-  const accepts = ((await (await app(get("/v1/assets"), env)).json()) as any).accepts;
+  const accepts = ((await (await app(get(ASSETS_PATH), env)).json()) as any).accepts;
   assert.deepEqual(accepts.map((a: any) => a.network), ["eip155:8453"]);
 });
 
@@ -172,8 +118,8 @@ test("a paid call verifies, answers, settles and names the transaction, at the f
     const app = createApp({ fetch: f });
     const env = paidEnv();
     await useFreeCalls(app, env);
-    const offer = ((await (await app(get("/v1/assets"), env)).json()) as any).accepts.find((a: any) => a.network === network);
-    const res = await app(get("/v1/assets", { "payment-signature": paymentFor(offer) }), env);
+    const offer = ((await (await app(get(ASSETS_PATH), env)).json()) as any).accepts.find((a: any) => a.network === network);
+    const res = await app(get(ASSETS_PATH, { "payment-signature": paymentFor(offer) }), env);
     assert.equal(res.status, 200);
     assert.deepEqual(calls.facilitator, [facilitator + "/verify", facilitator + "/settle"]);
     assert.deepEqual(calls.auth, [auth, auth]); // PayAI gets no key; Priors gets its own, never the other way
@@ -188,13 +134,13 @@ test("a payment naming a network we did not offer is refused before any facilita
   const app = createApp({ fetch: f });
   const env = paidEnv();
   await useFreeCalls(app, env);
-  const offer = ((await (await app(get("/v1/assets"), env)).json()) as any).accepts[0];
-  const res = await app(get("/v1/assets", { "payment-signature": paymentFor({ ...offer, network: "eip155:1" }) }), env);
+  const offer = ((await (await app(get(ASSETS_PATH), env)).json()) as any).accepts[0];
+  const res = await app(get(ASSETS_PATH, { "payment-signature": paymentFor({ ...offer, network: "eip155:1" }) }), env);
   assert.equal(res.status, 402);
   assert.equal(((await res.json()) as any).error, "wrong network");
   // USDG terms with the Base asset: the network picks the USDG offer, then the asset must match it.
   const mixed = { ...offer, network: "eip155:4663" };
-  const res2 = await app(get("/v1/assets", { "payment-signature": paymentFor(mixed) }), env);
+  const res2 = await app(get(ASSETS_PATH, { "payment-signature": paymentFor(mixed) }), env);
   assert.equal(((await res2.json()) as any).error, "wrong asset");
   assert.equal(calls.facilitator.length, 0);
 });
@@ -204,8 +150,8 @@ test("a payment for other terms is refused before the facilitator is asked", asy
   const app = createApp({ fetch: f });
   const env = paidEnv();
   await useFreeCalls(app, env);
-  const offer = (await (await app(get("/v1/assets"), env)).json() as any).accepts[0];
-  const res = await app(get("/v1/assets", { "payment-signature": paymentFor({ ...offer, amount: "1" }) }), env);
+  const offer = (await (await app(get(ASSETS_PATH), env)).json() as any).accepts[0];
+  const res = await app(get(ASSETS_PATH, { "payment-signature": paymentFor({ ...offer, amount: "1" }) }), env);
   assert.equal(res.status, 402);
   assert.equal(((await res.json()) as any).error, "wrong amount");
   assert.equal(calls.facilitator.length, 0);
@@ -216,8 +162,8 @@ test("a paid call that fails (unknown symbol) is never settled", async () => {
   const app = createApp({ fetch: f });
   const env = paidEnv();
   await useFreeCalls(app, env);
-  const offer = (await (await app(get("/v1/prices/ZZZZ"), env)).json() as any).accepts[0];
-  const res = await app(get("/v1/prices/ZZZZ", { "payment-signature": paymentFor(offer) }), env);
+  const offer = (await (await app(get("/v1/elysium/assets/ZZZZ"), env)).json() as any).accepts[0];
+  const res = await app(get("/v1/elysium/assets/ZZZZ", { "payment-signature": paymentFor(offer) }), env);
   assert.equal(res.status, 404);
   assert.deepEqual(calls.facilitator.map((u) => u.split("/").pop()), ["verify"]);
 });
@@ -227,9 +173,9 @@ test("settlement_pending is retried with the same payload", async () => {
   const app = createApp({ fetch: f });
   const env = paidEnv();
   await useFreeCalls(app, env);
-  const offer = (await (await app(get("/v1/assets"), env)).json() as any).accepts[0];
+  const offer = (await (await app(get(ASSETS_PATH), env)).json() as any).accepts[0];
   // The worker's own sleep is real; the waits are short enough for a test (about 1 s).
-  const res = await app(get("/v1/assets", { "payment-signature": paymentFor(offer) }), env);
+  const res = await app(get(ASSETS_PATH, { "payment-signature": paymentFor(offer) }), env);
   assert.equal(res.status, 200);
   assert.equal(calls.facilitator.filter((u) => u.endsWith("/settle")).length, 2);
 });
@@ -239,7 +185,7 @@ test("without a pay-to wallet the free calls work and the 51st is 503 payment_no
   const app = createApp({ fetch: f });
   const env: Env = { FREE: freeNamespace() };
   await useFreeCalls(app, env);
-  const res = await app(get("/v1/assets"), env);
+  const res = await app(get(ASSETS_PATH), env);
   assert.equal(res.status, 503);
   assert.equal(((await res.json()) as any).error.code, "payment_not_configured");
 });
@@ -247,13 +193,13 @@ test("without a pay-to wallet the free calls work and the 51st is 503 payment_no
 test("holders pay half, and only from their own wallet", async () => {
   const { f } = fakeFetch({ balance: 2_000_000n * 10n ** 18n, verify: { isValid: true, payer: "0x3333333333333333333333333333333333333333" } });
   const app = createApp({ fetch: f });
-  const env: Env = { ...paidEnv(), HOLDER_TOKEN: TOKEN, HOLDER_MIN: String(2_000_000n * 10n ** 18n), RPC_URL: "https://rpc.test" };
+  const env: Env = { ...paidEnv(), HOLDER_TOKEN: TOKEN, HOLDER_MIN: String(2_000_000n * 10n ** 18n), ELYSIUM_RPC_URLS: "https://rpc.test" };
   await useFreeCalls(app, env);
-  const quote = await app(get("/v1/assets", { "x-holder": HOLDER }), env);
+  const quote = await app(get(ASSETS_PATH, { "x-holder": HOLDER }), env);
   const offer = ((await quote.json()) as any).accepts[0];
   assert.equal(offer.amount, "10000");
   // The facilitator says someone else paid: full price again, nothing served.
-  const res = await app(get("/v1/assets", { "x-holder": HOLDER, "payment-signature": paymentFor(offer) }), env);
+  const res = await app(get(ASSETS_PATH, { "x-holder": HOLDER, "payment-signature": paymentFor(offer) }), env);
   assert.equal(res.status, 402);
   assert.equal(((await res.json()) as any).accepts[0].amount, "20000");
 });
@@ -271,4 +217,26 @@ test("pricing, health and the index are free", async () => {
   assert.equal(p.holder, null);
   assert.equal((await app(get("/health"), env)).status, 200);
   assert.equal((await app(get("/nope"), env)).status, 404);
+});
+
+test("the Robinhood Chain data endpoints answer 410 and cost nothing; alerts by id stay free", async () => {
+  const { f } = fakeFetch();
+  const app = createApp({ fetch: f });
+  const env = paidEnv();
+  for (const path of ["/v1/assets", "/v1/stats/NVDA", "/v1/quote?symbol=NVDA&side=buy&amount=1", "/v1/markets", "/v1/corporate-actions", "/v1/paid/prices/NVDA"]) {
+    const res = await app(get(path), env);
+    assert.equal(res.status, 410, path);
+    assert.equal(((await res.json()) as any).error.code, "robinhood_retired");
+    assert.equal(res.headers.get("x-free-calls-left"), null, path); // never reached the meter
+  }
+  const post = await app(new Request("https://api.equito.pro/v1/trade/build", { method: "POST", body: "{}" }), env);
+  assert.equal(post.status, 410);
+  assert.equal((await app(get("/v1/alerts/al_00000000000000000000000000000000"), env)).status, 503); // free; no DB bound here
+});
+
+test("/v1/paid/stats, the Priors listing link, answers 402 for the Elysium token list", async () => {
+  const { f } = fakeFetch();
+  const res = await createApp({ fetch: f })(get("/v1/paid/stats"), paidEnv());
+  assert.equal(res.status, 402);
+  assert.ok(((await res.json()) as any).accepts.length > 0);
 });

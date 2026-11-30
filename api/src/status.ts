@@ -4,12 +4,12 @@
 import { json } from "./http.ts";
 import { DEFAULT_FACILITATOR } from "./x402.ts";
 import type { Chain } from "./chain.ts";
-import type { Robinhood } from "./robinhood.ts";
+import type { Hyperliquid } from "./hyperliquid.ts";
 import type { D1Like } from "./store.ts";
 
 export const STATUS_TIMEOUT_MS = 3000;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-const FRESH_MS = 3 * 3600_000; // the collector runs about hourly; GitHub can start it late
+const FRESH_MS = 3 * 3600_000; // the collector runs about hourly; GitHub can start it late. Pool prices stop at 3 h too.
 
 export type StatusEnv = { DB?: D1Like; FREE?: unknown; X402_PAY_TO?: string; PRIORS_API_KEY?: string; FACILITATOR_URL?: string; CONTACT_EMAIL?: string; HOLDER_TOKEN?: string };
 export type Check = { ok: boolean; detail: string; critical: boolean };
@@ -28,7 +28,7 @@ async function guarded(critical: boolean, ms: number, run: () => Promise<{ ok: b
   }
 }
 
-export async function statusReport(env: StatusEnv, deps: { chain: Chain; rh: Robinhood; fetch: typeof fetch; now: () => number; timeoutMs?: number }) {
+export async function statusReport(env: StatusEnv, deps: { chain: Chain; hl: Hyperliquid; fetch: typeof fetch; now: () => number; timeoutMs?: number }) {
   const ms = deps.timeoutMs ?? STATUS_TIMEOUT_MS;
   const now = deps.now();
 
@@ -41,13 +41,13 @@ export async function statusReport(env: StatusEnv, deps: { chain: Chain; rh: Rob
     const [head] = await deps.chain.rpc([{ method: "eth_blockNumber", params: [] }]);
     return typeof head === "string" && /^0x[0-9a-fA-F]+$/.test(head) ? { ok: true, detail: `reachable, block ${Number.parseInt(head, 16)}` } : { ok: false, detail: "no node answered" };
   });
-  const robinhood = guarded(true, ms, async () => {
-    const assets = await deps.rh.assets();
-    return { ok: assets.length > 0, detail: `${assets.length} stock tokens listed` };
+  const hyperliquid = guarded(true, ms, async () => {
+    const perps = await deps.hl.perps();
+    return { ok: perps.size > 0, detail: `${perps.size} xyz perps listed` };
   });
   const collector = guarded(false, ms, async () => {
     if (!env.DB) return { ok: false, detail: "no database" };
-    const row = await env.DB.prepare("SELECT MAX(updated_at) AS t, COUNT(*) AS n FROM token_stats").first<{ t: number | null; n: number }>();
+    const row = await env.DB.prepare("SELECT MAX(updated_at) AS t, COUNT(*) AS n FROM elysium_stats").first<{ t: number | null; n: number }>();
     if (!row?.t) return { ok: false, detail: "no snapshot yet" };
     const age = Math.round((now - row.t) / 60_000);
     return { ok: now - row.t < FRESH_MS, detail: `last run ${age} min ago, ${row.n} tokens` };
@@ -69,8 +69,8 @@ export async function statusReport(env: StatusEnv, deps: { chain: Chain; rh: Rob
   const research = guarded(false, ms, async () => (env.CONTACT_EMAIL ? { ok: true, detail: "contact set" } : { ok: false, detail: "contact email not set (/v1/research is off)" }));
   const holderPrice = guarded(false, ms, async () => (ADDRESS.test(env.HOLDER_TOKEN ?? "") ? { ok: true, detail: "on" } : { ok: false, detail: "off until the $EQUITO launch" }));
 
-  const names = ["database", "chainRpc", "robinhood", "collector", "payments", "freeTier", "research", "holderPrice"];
-  const results = await Promise.all([database, chain, robinhood, collector, payments, freeTier, research, holderPrice]);
+  const names = ["database", "chainRpc", "hyperliquid", "collector", "payments", "freeTier", "research", "holderPrice"];
+  const results = await Promise.all([database, chain, hyperliquid, collector, payments, freeTier, research, holderPrice]);
   return { ok: results.every((c) => c.ok || !c.critical), checkedAt: new Date(now).toISOString(), checks: Object.fromEntries(names.map((n, i) => [n, results[i]])) };
 }
 

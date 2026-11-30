@@ -4,6 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import { safeWebhook } from "../src/alerts.ts";
 import { createApp, type Env } from "../src/worker.ts";
 import { HL_INFO } from "../src/hyperliquid.ts";
 import { STOCK_TOKENS } from "../src/elysium-tokens.ts";
@@ -18,13 +20,13 @@ const KEY = "ingest-test-key-0123456789abcdef0123456789"; // keys under 32 chara
 const ALL_PAIRS = Object.fromEntries(STOCK_TOKENS.map((t) => [t.address, PAIRS[t.address] ?? []]));
 
 function setup() {
-  const hooks: { url: string; body: string }[] = [];
+  const hooks: { url: string; body: string; sig: string }[] = [];
   let t = T0;
   const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === HL_INFO) return Response.json(HL);
     if (url.startsWith("https://hooks.example.com/")) {
-      hooks.push({ url, body: String(init?.body) });
+      hooks.push({ url, body: String(init?.body), sig: new Headers(init?.headers).get("equito-signature") ?? "" });
       return new Response("ok");
     }
     throw new Error("unexpected fetch " + url); // never DexScreener: the collector sends its answers
@@ -100,9 +102,21 @@ test("elysium alerts: created on a token symbol, fired once by the cron when cro
   assert.equal(JSON.parse(hooks[0].body).value, 0.551);
   const second = await cron();
   assert.deepEqual(second.alerts, { checked: 1, fired: 0 }); // still above: no second webhook
+  // The webhook is signed with the secret handed out once at creation.
+  const [, ts, v1] = hooks[0].sig.match(/^t=(\d+),v1=([0-9a-f]{64})$/)!;
+  assert.equal(v1, createHmac("sha256", created.body.webhookSecret).update(`${ts}.${hooks[0].body}`).digest("hex"));
   const read = await call(`/v1/alerts/${id}`);
   assert.equal(read.body.alert.met, true);
   assert.equal(read.body.alert.fired, 1);
+  assert.equal((await call(`/v1/alerts/${id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await call(`/v1/alerts/${id}`)).status, 404);
+});
+
+test("safeWebhook takes public https host names only", () => {
+  assert.ok(safeWebhook("https://hooks.example.com/equito"));
+  for (const bad of ["http://hooks.example.com", "https://localhost/x", "https://10.0.0.1/x", "https://[::1]/x", "https://intranet/x", "https://user:pw@example.com/x", "nope"]) {
+    assert.equal(safeWebhook(bad), null, bad);
+  }
 });
 
 test("the pairs door: key checked, unlisted tokens ignored, stored answers served, v4 pools without a key named", async () => {

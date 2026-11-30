@@ -59,7 +59,7 @@ export class Edgar {
       if (map.size === 0) throw new ApiError(502, "upstream_unavailable", "SEC's ticker list came back empty.");
       this.tickers = { at: this.now(), value: map };
     }
-    // SEC writes class shares with a dash (BRK-B); Robinhood may use a dot.
+    // SEC writes class shares with a dash (BRK-B); a token ticker may use a dot.
     return this.tickers.value.get(ticker) ?? this.tickers.value.get(ticker.replace(".", "-")) ?? null;
   }
 

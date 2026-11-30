@@ -1,24 +1,21 @@
 // Equito API Worker (api.equito.pro). Free: /, /health, /v1/pricing. Metered (50 free a day per IP, then UNIT_USD a call
-// over x402, twice that for trade/build): everything else under /v1.
+// over x402, twice that for trade/build): everything else under /v1. Data is Elysium only: the Robinhood Chain data
+// endpoints were switched off on 2026-11-30 and answer 410. Paying in USDG on Robinhood Chain still works (x402.ts).
 import { ApiError, CORS, fail, json } from "./http.ts";
-import { Chain, rpcUrls } from "./chain.ts";
-import { holderCheck, holderConfig } from "./holder.ts";
-import { getAsset, getCorporateActions, getPrice, listAssets } from "./market.ts";
+import { HOLDER_DISCOUNT_PCT, holderBalance, holderCheck, holderConfig } from "./holder.ts";
 import { FreeTier, callerKey, meter, pricing, type MeterEnv } from "./metering.ts";
-import { getPortfolio, getQuote, getStats, postTradeBuild } from "./onchain.ts";
-import { Robinhood } from "./robinhood.ts";
-import { checkSymbol } from "./market.ts";
-import { getBoard, getHistory, getLaunchCursor, getMarkets, getOverview, listStats, postLaunches, postSnapshot, type D1Like } from "./store.ts";
-import { checkAlerts, createAlert, deleteAlert, getAlert } from "./alerts.ts";
+import type { D1Like } from "./store.ts";
+import { createAlert, deleteAlert, getAlert } from "./alerts.ts";
 import { PAID_PREFIX, discovery } from "./discovery.ts";
 import { handleMcp } from "./mcp.ts";
 import { Edgar, getResearch } from "./research.ts";
 import { getStatus } from "./status.ts";
-import { HOLDER_DISCOUNT_PCT, holderBalance } from "./holder.ts";
 import { claimDeposit, keyInfo, rotateKey } from "./deposits.ts";
 import { Hyperliquid } from "./hyperliquid.ts";
 import { ElysiumPools, storedPairs } from "./elysium-pools.ts";
 import type { Readers } from "./elysium.ts";
+import { ELYSIUM_CHAIN_ID, ELYSIUM_RPC } from "./elysium-tokens.ts";
+import { nodeList, type Chain } from "./chain.ts";
 import {
   elysiumChain, elysiumTicker, getElysiumAsset, getElysiumPortfolio, getElysiumPrice, getElysiumStats, listElysiumAssets, listElysiumStats,
 } from "./elysium-routes.ts";
@@ -28,62 +25,29 @@ import { getElysiumQuote, postElysiumTradeBuild, storedKeys, type KeyLookup } fr
 
 export { FreeTier };
 
-// RPC_URLS: comma list of private nodes (Chainstack, Alchemy), tried in turn; the public node is always the last resort.
-// DB: collector snapshots (D1). INGEST_KEY: the key the GitHub Actions collector sends to POST /internal/snapshot.
-// CONTACT_EMAIL: the product contact SEC EDGAR requires in the User-Agent; /v1/research is off without it.
-// ELYSIUM_RPC_URLS: comma list of private Elysium nodes for deposit claims; the public node is the last resort.
-export type Env = MeterEnv & { RPC_URLS?: string; RPC_URL?: string; DB?: D1Like; INGEST_KEY?: string; CONTACT_EMAIL?: string };
+// DB: collector data (D1). INGEST_KEY: the key the GitHub Actions collector sends to POST /internal/elysium/...
+// CONTACT_EMAIL: the product contact SEC EDGAR requires in the User-Agent; research is off without it.
+// ELYSIUM_RPC_URLS: comma list of private Elysium nodes (Alchemy, Chainstack); the public node is the last resort.
+export type Env = MeterEnv & { DB?: D1Like; INGEST_KEY?: string; CONTACT_EMAIL?: string };
 
-type Ctx = { rh: Robinhood; chain: Chain; elysium: () => Chain; ely: Readers; keys: KeyLookup; req: Request; url: URL; now: () => number; db?: D1Like; edgar: Edgar; contact?: string };
+type Ctx = { elysium: () => Chain; ely: Readers; keys: KeyLookup; req: Request; url: URL; now: () => number; db?: D1Like; edgar: Edgar; contact?: string };
 type Route = { units: number; run: (c: Ctx) => Promise<Response> };
 
-export const ENDPOINTS = [
-  "GET /v1/assets",
-  "GET /v1/assets/{symbol}",
-  "GET /v1/prices/{symbol}",
-  "GET /v1/stats?sort=liquidity|premium|symbol",
-  "GET /v1/stats/{symbol}",
-  "GET /v1/history/{symbol}?interval=1h|4h|1d&days=",
-  "GET /v1/quote?symbol=&side=buy|sell&amount=",
-  "POST /v1/trade/build",
-  "GET /v1/portfolio/{address}",
-  "GET /v1/corporate-actions?symbol=",
-  "GET /v1/pricing",
-];
+// The Robinhood Chain data endpoints (switched off 2026-11-30). GET and DELETE /v1/alerts/{id} still work: they are
+// free and handled before this.
+const RETIRED = /^\/v1\/(assets|prices|stats|history|quote|trade\/build|portfolio|corporate-actions|research|markets|alerts)(\/[^/]+)?$/;
+
+// The x402 directory listing on Priors links to /v1/paid/stats, so that one keeps answering: with the Elysium list.
+const LISTED_PAID_PATH = "/v1/stats";
 
 function match(method: string, path: string): Route | null {
   if (method === "POST") {
-    if (path === "/v1/trade/build") return { units: 2, run: (c) => postTradeBuild(c.rh, c.chain, c.req, c.now) };
-    if (path === "/v1/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, async (s) => (await c.rh.asset(s)) !== null) };
-    if (path === "/v1/elysium/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, elysiumAlertSymbol, "elysium") };
+    if (path === "/v1/elysium/alerts") return { units: 1, run: (c) => createAlert(c.db, c.req, callerKey(c.req), c.now, elysiumAlertSymbol) };
     if (path === "/v1/elysium/trade/build") return { units: 2, run: (c) => postElysiumTradeBuild(c.elysium(), c.ely.pools, c.keys, c.req, c.now) };
     return null;
   }
   if (method !== "GET") return null;
   if (path.startsWith("/v1/elysium/")) return matchElysium(path.slice("/v1/elysium".length));
-  if (path === "/v1/assets") return { units: 1, run: (c) => listAssets(c.rh) };
-  if (path === "/v1/quote") return { units: 1, run: (c) => getQuote(c.rh, c.chain, c.url) };
-  if (path === "/v1/corporate-actions") return { units: 1, run: (c) => getCorporateActions(c.rh, c.url) };
-  if (path === "/v1/stats") return { units: 1, run: (c) => listStats(c.db, c.url) };
-  if (path === "/v1/markets") return { units: 1, run: (c) => getMarkets(c.db, c.url, c.now) };
-  const one = (prefix: string) => path.match(new RegExp(`^/v1/${prefix}/([^/]+)$`))?.[1] ?? null;
-  let p: string | null;
-  if ((p = one("assets"))) { const v = p; return { units: 1, run: (c) => getAsset(c.rh, v) }; }
-  if ((p = one("prices"))) { const v = p; return { units: 1, run: (c) => getPrice(c.rh, v) }; }
-  if ((p = one("stats"))) { const v = p; return { units: 1, run: (c) => getStats(c.rh, c.chain, v, c.db) }; }
-  if ((p = one("history"))) { const v = p; return { units: 1, run: (c) => getHistory(c.db, checkSymbol(v), c.url, c.now) }; }
-  if ((p = one("portfolio"))) { const v = p; return { units: 1, run: (c) => getPortfolio(c.rh, c.chain, v) }; }
-  if ((p = one("research"))) {
-    const v = p;
-    return {
-      units: 1,
-      run: async (c) => {
-        const symbol = checkSymbol(v);
-        if (!(await c.rh.asset(symbol))) throw new ApiError(404, "unknown_symbol", `${symbol} is not a stock token on Robinhood Chain. GET /v1/assets lists them all.`);
-        return getResearch(c.edgar, symbol, c.contact, c.url);
-      },
-    };
-  }
   return null;
 }
 
@@ -115,25 +79,26 @@ async function safe(run: () => Promise<Response>): Promise<Response> {
   }
 }
 
+// The first Elysium node: the private one when set, else the public node.
+const elysiumRpc = (env: Env) => nodeList(ELYSIUM_RPC, env.ELYSIUM_RPC_URLS)[0];
 
-// GET /v1/holder?address=0x...: free. One live balanceOf on $EQUITO; 404 holder_price_off until the token launches.
+// GET /v1/holder?address=0x...: free. One live balanceOf on $EQUITO (Elysium); 404 holder_price_off until it launches.
 async function holderLookup(env: Env, url: URL, f: typeof fetch): Promise<Response> {
   const cfg = holderConfig(env);
   if (!cfg) throw new ApiError(404, "holder_price_off", "The holder price starts when $EQUITO launches.");
   const address = (url.searchParams.get("address") ?? "").trim();
   if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new ApiError(400, "invalid_address", "Send ?address=0x... with 40 hex characters.");
-  const balance = await holderBalance(rpcUrls(env.RPC_URLS, env.RPC_URL)[0], cfg, f)(address);
+  const balance = await holderBalance(elysiumRpc(env), cfg, f)(address);
   if (balance === null) throw new ApiError(502, "chain_unavailable", "The token balance could not be read just now. Try again.");
   return json(200, {
-    token: cfg.token, network: "eip155:4663", discountPct: HOLDER_DISCOUNT_PCT, minBalance: String(cfg.minBalance),
+    token: cfg.token, network: `eip155:${ELYSIUM_CHAIN_ID}`, discountPct: HOLDER_DISCOUNT_PCT, minBalance: String(cfg.minBalance),
     address: address.toLowerCase(), balance: String(balance), holder: balance >= cfg.minBalance,
   });
 }
 
 export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
   const now = deps.now ?? Date.now;
-  // One registry client per isolate, so its cache is shared by every request this isolate serves.
-  const rh = new Robinhood(deps.fetch, now);
+  // One client per isolate, so its cache is shared by every request this isolate serves.
   const edgar = new Edgar(deps.fetch, now);
   // Elysium readers, one set per isolate so their caches are shared. Hyperliquid is read live; the DexScreener answers
   // come from D1, where the GitHub collector puts them (DexScreener refuses Cloudflare Workers).
@@ -158,32 +123,17 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
     if (req.method === "GET" && path === "/v1/pricing") return pricing(env);
     // The website's own summary: free and cached, so visitors never spend their free calls.
     if (req.method === "GET" && path === "/status") {
-      return safe(() => getStatus(env, { chain: new Chain(rpcUrls(env.RPC_URLS, env.RPC_URL), deps.fetch), rh, fetch: deps.fetch, now }));
+      return safe(() => getStatus(env, { chain: elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), hl, fetch: deps.fetch, now }));
     }
     if (req.method === "GET" && path === "/v1/holder") return safe(() => holderLookup(env, url, deps.fetch));
     // Prepaid keys: claiming a deposit, replacing a lost key and reading the balance are free.
     if (req.method === "POST" && path === "/v1/keys") return safe(() => claimDeposit(env, req, deps.fetch, now));
     if (req.method === "POST" && path === "/v1/keys/rotate") return safe(() => rotateKey(env, req, now));
     if (req.method === "GET" && path === "/v1/keys/me") return safe(() => keyInfo(env, req));
-    if (req.method === "GET" && path === "/public/board") return safe(() => getBoard(env.DB, now));
     if (req.method === "GET" && path === "/public/elysium-board") return safe(() => getElysiumBoard(env.DB, now));
     if (req.method === "GET" && path === "/public/elysium-overview") return safe(() => getElysiumOverview(env.DB, now));
-    if (req.method === "GET" && path === "/public/overview") return safe(() => getOverview(env.DB, now));
-    // The collector's own door: not metered, guarded by INGEST_KEY.
-    if (req.method === "POST" && path === "/internal/snapshot") {
-      return safe(async () => {
-        const res = await postSnapshot(env.DB, env.INGEST_KEY, req, now);
-        // New numbers in: check every alert on them (webhooks go out here).
-        if (res.ok && env.DB) {
-          const r = await checkAlerts(env.DB, deps.fetch, now).catch((e) => (console.error("alerts", e instanceof Error ? e.message : "unknown"), null));
-          if (r) return json(200, { ...((await res.json()) as object), alerts: r });
-        }
-        return res;
-      });
-    }
-    if (req.method === "POST" && path === "/internal/launches") return safe(() => postLaunches(env.DB, env.INGEST_KEY, req, now));
-    if (req.method === "GET" && path === "/internal/launches") return safe(() => getLaunchCursor(env.DB, env.INGEST_KEY, req));
-    // Elysium, from the same collector: DexScreener answers (then the snapshot and alerts), v4 PoolKeys, Montra launches.
+    // The GitHub collector's doors, guarded by INGEST_KEY: DexScreener answers (then the snapshot and alerts), v4 PoolKeys,
+    // Montra launches.
     if (req.method === "POST" && path === "/internal/elysium/pairs") return safe(() => postElysiumPairs(env.DB, env.INGEST_KEY, req, elyFor(env), deps.fetch, now));
     if (req.method === "POST" && path === "/internal/elysium/pool-keys") return safe(() => postElysiumPoolKeys(env.DB, env.INGEST_KEY, req));
     if (req.method === "GET" && path === "/internal/elysium/cursor") return safe(() => getElysiumCursor(env.DB, env.INGEST_KEY, req));
@@ -195,14 +145,19 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
 
     // /v1/paid/... is the same API with no free tier (402 until paid): the URLs x402 directories list.
     const paidOnly = path.startsWith(PAID_PREFIX + "/");
-    const route = match(req.method, paidOnly ? "/v1" + path.slice(PAID_PREFIX.length) : path);
-    if (!route) return fail(404, "not_found", "No such endpoint. GET / lists them.");
+    let target = paidOnly ? "/v1" + path.slice(PAID_PREFIX.length) : path;
+    if (paidOnly && target === LISTED_PAID_PATH && req.method === "GET") target = "/v1/elysium/stats";
+    const route = match(req.method, target);
+    if (!route) {
+      if (RETIRED.test(target)) {
+        return fail(410, "robinhood_retired", "Equito no longer serves Robinhood Chain data (switched off 2026-11-30). The same calls for Elysium stock tokens are under /v1/elysium/. GET / lists them.");
+      }
+      return fail(404, "not_found", "No such endpoint. GET / lists them.");
+    }
 
-    const urls = rpcUrls(env.RPC_URLS, env.RPC_URL);
-    const chain = new Chain(urls, deps.fetch);
     const cfg = holderConfig(env);
-    const isHolder = cfg ? holderCheck(urls[0], cfg, deps.fetch) : undefined;
-    const ctx: Ctx = { rh, chain, elysium: () => elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), ely: elyFor(env), keys: storedKeys(env.DB), req, url, now, db: env.DB, edgar, contact: env.CONTACT_EMAIL };
+    const isHolder = cfg ? holderCheck(elysiumRpc(env), cfg, deps.fetch) : undefined;
+    const ctx: Ctx = { elysium: () => elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), ely: elyFor(env), keys: storedKeys(env.DB), req, url, now, db: env.DB, edgar, contact: env.CONTACT_EMAIL };
     return safe(() => meter(req, env, route.units, () => safe(() => route.run(ctx)), { fetch: deps.fetch, now, isHolder }, paidOnly));
   }
 }

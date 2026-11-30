@@ -404,12 +404,12 @@ function Agents() {
 }
 
 const PRODUCTS = [
-  { icon: <LineChart size={18} />, name: 'Market data', body: 'Every stock token with its contract, multiplier and status. Live prices, candles and 24h change.', paths: 'assets · prices · history' },
-  { icon: <Gauge size={18} />, name: 'Stats', body: 'Supply, pool liquidity and the premium of each token over the real stock, in one answer.', paths: 'stats · markets' },
-  { icon: <FileText size={18} />, name: 'Research', body: 'SEC filings and fundamentals, plus splits and dividends that change the token multiplier.', paths: 'research · corporate-actions' },
-  { icon: <Repeat size={18} />, name: 'Trade', body: 'A real Uniswap quote, then an unsigned approve and swap. We never hold keys or send anything.', paths: 'quote · trade/build' },
-  { icon: <Coins size={18} />, name: 'Portfolio', body: 'Every stock token a wallet holds, valued at the live price.', paths: 'portfolio/:address' },
-  { icon: <Bot size={18} />, name: 'Alerts', body: 'A webhook when a price, premium or multiplier crosses the line you set.', paths: 'alerts' },
+  { icon: <LineChart size={18} />, name: 'Market data', body: 'Every listed stock token from xStocks, EQX, Tape and Stockcore, with its issuer, contract and reference perp. Live perp prices and candles.', paths: 'elysium/ assets · prices · history' },
+  { icon: <Gauge size={18} />, name: 'Stats', body: 'Pool price, liquidity and the premium of each token over the Hyperliquid perp in one answer, plus new Montra launches.', paths: 'elysium/ stats · launches' },
+  { icon: <FileText size={18} />, name: 'Research', body: 'SEC filings and fundamentals for the company behind each token.', paths: 'elysium/ research' },
+  { icon: <Repeat size={18} />, name: 'Trade', body: 'A real Uniswap v4 or Ramses quote, then the unsigned approvals and swap. We never hold keys or send anything.', paths: 'elysium/ quote · trade/build' },
+  { icon: <Coins size={18} />, name: 'Portfolio', body: 'Every listed stock token a wallet holds on Elysium, valued at the live price.', paths: 'elysium/ portfolio/:address' },
+  { icon: <Bot size={18} />, name: 'Alerts', body: "A webhook when a token's price, premium, perp mark or liquidity crosses the line you set.", paths: 'elysium/ alerts' },
 ]
 
 function Products() {
@@ -439,7 +439,7 @@ function Pricing() {
   const rows = [
     ['Free', `${FREE_CALLS_PER_DAY} calls a day per IP`, 'No key, no wallet'],
     ['Per call', callPrice(), 'x402 in USDC or USDG, or a prepaid key'],
-    ['trade/build', callPrice(2), 'Unsigned approve + swap'],
+    ['trade/build', callPrice(2), 'Unsigned approvals + swap'],
   ]
   return (
     <section id="pricing" className="mx-auto max-w-7xl px-4 py-24 sm:px-8">

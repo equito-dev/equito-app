@@ -67,17 +67,15 @@ function chain(receipts: Record<string, { status: string; logs: Log[] } | null>,
   const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === ELYSIUM_RPC) {
-      const batch = JSON.parse(String(init?.body)) as { id: number; method: string; params: string[] }[];
+      const sent = JSON.parse(String(init?.body));
+      // One plain eth_call (not a batch) is the holder check's balanceOf.
+      if (!Array.isArray(sent)) return Response.json({ jsonrpc: "2.0", id: 1, result: "0x" + holderBalance.toString(16) });
+      const batch = sent as { id: number; method: string; params: string[] }[];
       return Response.json(batch.map((c) => {
         rpcCalls.push(c.method);
         const r = receipts[c.params[0]];
         return { jsonrpc: "2.0", id: c.id, result: r ? { ...r, blockNumber: "0x10" } : null };
       }));
-    }
-    if (url === "https://rh-rpc.test") return Response.json({ jsonrpc: "2.0", id: 1, result: "0x" + holderBalance.toString(16) });
-    if (url.startsWith("https://api.robinhood.com/rhj")) {
-      if (url.endsWith("/assets")) return Response.json({ assets: [{ tokenSymbol: "NVDA", tokenName: "NVIDIA", deployments: [{ contractAddress: "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC", chainId: 4663 }], currentMultiplier: "1" }] });
-      return new Response("not found", { status: 404 });
     }
     throw new Error("unexpected fetch " + url);
   }) as typeof fetch;
@@ -109,14 +107,14 @@ test("a deposit becomes a key once; the key pays for calls without touching the 
   assert.equal(again.status, 409);
   assert.equal(((await again.json()) as any).error.code, "already_credited");
 
-  const call = await app(req("/v1/assets", { headers: { "x-api-key": body.key } }), e);
+  const call = await app(req("/v1/elysium/assets", { headers: { "x-api-key": body.key } }), e);
   assert.equal(call.status, 200);
   assert.equal(call.headers.get("x-balance-usd"), "0.98");
   assert.equal(call.headers.get("x-free-calls-left"), null);
   // Bearer works the same; the free tier is still whole.
-  const bearer = await app(req("/v1/assets", { headers: { authorization: `Bearer ${body.key}` } }), e);
+  const bearer = await app(req("/v1/elysium/assets", { headers: { authorization: `Bearer ${body.key}` } }), e);
   assert.equal(bearer.headers.get("x-balance-usd"), "0.96");
-  assert.equal((await app(req("/v1/assets"), e)).headers.get("x-free-calls-left"), "49");
+  assert.equal((await app(req("/v1/elysium/assets"), e)).headers.get("x-free-calls-left"), "49");
 
   const me = (await (await app(req("/v1/keys/me", { headers: { "x-api-key": body.key } }), e)).json()) as any;
   assert.deepEqual([me.balance, me.calls, me.deposited], ["960000", 2, "1000000"]);
@@ -137,7 +135,7 @@ test("a later deposit from the same wallet tops up the same key and shows no new
   assert.equal(b.key, undefined);
   assert.equal(b.credited, "500000");
   assert.equal(b.balance, "1500000");
-  assert.equal((await app(req("/v1/assets", { headers: { "x-api-key": key } }), e)).headers.get("x-balance-usd"), "1.48");
+  assert.equal((await app(req("/v1/elysium/assets", { headers: { "x-api-key": key } }), e)).headers.get("x-balance-usd"), "1.48");
 });
 
 test("claims that must fail: wrong signer, no transfer to us, failed or unknown tx, bad input", async () => {
@@ -173,11 +171,11 @@ test("a failed call is refunded, an empty balance is a 402, a malformed key is n
   const app = createApp({ fetch: f, now: () => NOW });
   const e = env();
   const { key } = (await (await app(await claim(tx(1)), e)).json()) as any;
-  const miss = await app(req("/v1/prices/ZZZZ", { headers: { "x-api-key": key } }), e);
+  const miss = await app(req("/v1/elysium/assets/ZZZZ", { headers: { "x-api-key": key } }), e);
   assert.equal(miss.status, 404);
   assert.equal(miss.headers.get("x-balance-usd"), "0.03");
-  assert.equal((await app(req("/v1/assets", { headers: { "x-api-key": key } }), e)).headers.get("x-balance-usd"), "0.01");
-  const empty = await app(req("/v1/assets", { headers: { "x-api-key": key } }), e);
+  assert.equal((await app(req("/v1/elysium/assets", { headers: { "x-api-key": key } }), e)).headers.get("x-balance-usd"), "0.01");
+  const empty = await app(req("/v1/elysium/assets", { headers: { "x-api-key": key } }), e);
   assert.equal(empty.status, 402);
   const err = ((await empty.json()) as any).error;
   assert.equal(err.code, "balance_low");
@@ -185,10 +183,10 @@ test("a failed call is refunded, an empty balance is a 402, a malformed key is n
   const me = (await (await app(req("/v1/keys/me", { headers: { "x-api-key": key } }), e)).json()) as any;
   assert.deepEqual([me.balance, me.calls], ["10000", 1]);
 
-  const typo = await app(req("/v1/assets", { headers: { "x-api-key": "eq_123" } }), e);
+  const typo = await app(req("/v1/elysium/assets", { headers: { "x-api-key": "eq_123" } }), e);
   assert.equal(typo.status, 401);
   assert.equal(((await typo.json()) as any).error.code, "invalid_key");
-  const unknown = await app(req("/v1/assets", { headers: { "x-api-key": "eq_" + "0".repeat(64) } }), e);
+  const unknown = await app(req("/v1/elysium/assets", { headers: { "x-api-key": "eq_" + "0".repeat(64) } }), e);
   assert.equal(unknown.status, 401);
 });
 
@@ -205,8 +203,8 @@ test("a lost key is replaced by a fresh signature; each timestamp works once", a
   const { key: newKey, balance } = (await r.json()) as any;
   assert.equal(balance, "1000000");
   assert.notEqual(newKey, oldKey);
-  assert.equal((await app(req("/v1/assets", { headers: { "x-api-key": oldKey } }), e)).status, 401);
-  assert.equal((await app(req("/v1/assets", { headers: { "x-api-key": newKey } }), e)).status, 200);
+  assert.equal((await app(req("/v1/elysium/assets", { headers: { "x-api-key": oldKey } }), e)).status, 401);
+  assert.equal((await app(req("/v1/elysium/assets", { headers: { "x-api-key": newKey } }), e)).status, 200);
 
   assert.equal((await rotate(t)).status, 409); // the same signed message again
   assert.equal((await rotate(t - 60_000)).status, 409); // an older one
@@ -219,9 +217,9 @@ test("a lost key is replaced by a fresh signature; each timestamp works once", a
 test("holders pay half with a key, checked on the depositing wallet", async () => {
   const { f } = chain({ [tx(1)]: { status: "0x1", logs: [usdc(ALICE.address, PAY_TO, 1_000_000n)] } }, 5n);
   const app = createApp({ fetch: f, now: () => NOW });
-  const e = env({ HOLDER_TOKEN: "0x2222222222222222222222222222222222222222", HOLDER_MIN: "5", RPC_URL: "https://rh-rpc.test" });
+  const e = env({ HOLDER_TOKEN: "0x2222222222222222222222222222222222222222", HOLDER_MIN: "5" });
   const { key } = (await (await app(await claim(tx(1)), e)).json()) as any;
-  assert.equal((await app(req("/v1/assets", { headers: { "x-api-key": key } }), e)).headers.get("x-balance-usd"), "0.99");
+  assert.equal((await app(req("/v1/elysium/assets", { headers: { "x-api-key": key } }), e)).headers.get("x-balance-usd"), "0.99");
 });
 
 test("MCP passes api_key through, and pricing names the deposit terms", async () => {
@@ -230,7 +228,7 @@ test("MCP passes api_key through, and pricing names the deposit terms", async ()
   const e = env();
   const { key } = (await (await app(await claim(tx(1)), e)).json()) as any;
   const rpc = (body: unknown) => req("/mcp", { method: "POST", headers: { accept: "application/json, text/event-stream" }, body });
-  const r = (await (await app(rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_assets", arguments: { api_key: key } } }), e)).json()) as any;
+  const r = (await (await app(rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "elysium_list_assets", arguments: { api_key: key } } }), e)).json()) as any;
   assert.equal(r.result.isError, undefined);
   const me = (await (await app(req("/v1/keys/me", { headers: { "x-api-key": key } }), e)).json()) as any;
   assert.equal(me.calls, 1);

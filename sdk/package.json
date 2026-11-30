@@ -1,7 +1,7 @@
 {
   "name": "equito",
-  "version": "0.1.2",
-  "description": "Stock token data on Robinhood Chain: prices, DEX premium, pools, candles, portfolios, SEC research, Uniswap quotes and unsigned trades. Pays per call over x402 when you hand it a signer.",
+  "version": "0.2.0",
+  "description": "Stock token data on Elysium: xStocks, EQX, Tape and Stockcore tokens priced from their pools against the Hyperliquid perp, candles, portfolios, SEC research, Montra launches, quotes and unsigned trades. Pays per call over x402 when you hand it a signer.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -10,7 +10,7 @@
   "files": ["dist", "README.md", "LICENSE"],
   "sideEffects": false,
   "engines": { "node": ">=18" },
-  "keywords": ["robinhood-chain", "tokenized-stocks", "stock-tokens", "x402", "uniswap", "ai-agents", "api"],
+  "keywords": ["elysium", "hyperliquid", "xstocks", "tokenized-stocks", "stock-tokens", "x402", "uniswap", "ai-agents", "api"],
   "repository": { "type": "git", "url": "git+https://github.com/equito-dev/equito-app.git", "directory": "sdk" },
   "homepage": "https://equito.pro/docs/sdk",
   "scripts": {

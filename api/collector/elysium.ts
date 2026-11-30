@@ -1,4 +1,4 @@
-// One Elysium collector run, on GitHub Actions next to the Robinhood one. DexScreener and the public Elysium node refuse
+// One Elysium collector run, on GitHub Actions. DexScreener and the public Elysium node refuse
 // Cloudflare Workers (2026-11-30), so the reads the Worker cannot make happen here and are posted to its /internal
 // doors, which check INGEST_KEY and every field:
 // 1. each listed token's raw DexScreener answer -> POST /internal/elysium/pairs (the Worker filters it, stores the

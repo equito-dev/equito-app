@@ -29,7 +29,7 @@ export async function snapshotElysium(db: D1Like, r: Readers, f: typeof fetch, n
     return [upsert, point];
   });
   await db.batch(statements);
-  const alerts = await checkAlerts(db, f, now, "elysium");
+  const alerts = await checkAlerts(db, f, now);
   return { ts, tokens: rows.length, points: statements.length - rows.length, unavailable: all[0]?.unavailable ?? [], alerts };
 }
 
@@ -111,7 +111,7 @@ export async function getElysiumBoard(db: D1Like | undefined, now: () => number)
 }
 
 // The Elysium market is small (about $200K across every pool on 2026-11-30), so the median premium counts pools from
-// $1,000 of depth; the Robinhood overview uses $10,000.
+// $1,000 of depth.
 const MEDIAN_MIN_DEPTH_USD = 1_000;
 
 // GET /public/elysium-overview: the website's /stats page. Free, not metered, cached 5 minutes. Every token with a pool

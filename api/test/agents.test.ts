@@ -5,13 +5,9 @@ import { CATALOG } from "../src/discovery.ts";
 import { fromBase64 } from "../src/x402.ts";
 
 const PAY_TO = "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136";
-const NVDA = "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC";
-
+// The Elysium token list is built into the API, so these calls need no upstream at all.
 const f = (async (input: RequestInfo | URL) => {
-  const url = String(input);
-  if (url.endsWith("/rhj/assets")) return Response.json({ assets: [{ tokenSymbol: "NVDA", tokenName: "NVIDIA", deployments: [{ contractAddress: NVDA, chainId: 4663 }], currentMultiplier: 1 }] });
-  if (url.endsWith("/rhj/prices/NVDA")) return Response.json({ quotes: [{ tokenSymbol: "NVDA", bid: "150", ask: "152" }] });
-  throw new Error("unexpected " + url);
+  throw new Error("unexpected " + String(input));
 }) as typeof fetch;
 
 function freeNamespace() {
@@ -41,8 +37,9 @@ test("llms.txt, openapi.json and the index describe every endpoint with links on
   const spec = (await (await app(get("/openapi.json"), env())).json()) as any;
   assert.equal(spec.openapi, "3.1.0");
   assert.equal(spec.servers[0].url, "https://api.equito.pro");
-  assert.equal(spec.paths["/v1/trade/build"].post["x-payment"].amount, "40000");
-  assert.equal(spec.paths["/v1/stats/{symbol}"].get["x-payment"].amount, "20000");
+  assert.equal(spec.paths["/v1/elysium/trade/build"].post["x-payment"].amount, "40000");
+  assert.equal(spec.paths["/v1/elysium/stats/{symbol}"].get["x-payment"].amount, "20000");
+  assert.equal(spec.paths["/v1/stats/{symbol}"], undefined);
   const index = (await (await app(get("/"), env())).json()) as any;
   assert.equal(index.mcp, "https://api.equito.pro/mcp");
 });
@@ -59,10 +56,10 @@ test("the x402 listing points at the paid paths, and is empty until a pay-to wal
 
 test("/v1/paid/... skips the free tier: 402 on the first call, with the same handler behind it", async () => {
   const e = env();
-  const paid = await app(get("/v1/paid/assets"), e);
+  const paid = await app(get("/v1/paid/elysium/assets"), e);
   assert.equal(paid.status, 402);
   assert.equal((fromBase64(paid.headers.get("payment-required")!) as any).accepts[0].payTo, PAY_TO);
-  const free = await app(get("/v1/assets"), e);
+  const free = await app(get("/v1/elysium/assets"), e);
   assert.equal(free.status, 200); // the paid call did not use a free slot
   assert.equal(free.headers.get("x-free-calls-left"), "49");
   assert.equal((await app(get("/v1/paid/nope"), e)).status, 404);
@@ -76,20 +73,21 @@ test("MCP: initialize, tools/list with one tool per endpoint, and tools/call thr
   const list = (await (await app(rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }), e)).json()) as any;
   const names = list.result.tools.map((t: any) => t.name);
   for (const c of CATALOG) assert.ok(names.includes(c.tool), c.tool);
-  const call = (await (await app(rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_price", arguments: { symbol: "NVDA" } } }), e)).json()) as any;
+  assert.ok(!names.includes("get_stats") && !names.includes("list_launches")); // the Robinhood Chain tools are gone
+  const call = (await (await app(rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "elysium_get_asset", arguments: { symbol: "wNVDAx" } } }), e)).json()) as any;
   assert.equal(call.result.isError, undefined);
-  assert.equal(call.result.structuredContent.tokenPrice, 151);
-  const bad = (await (await app(rpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "get_price", arguments: {} } }), e)).json()) as any;
+  assert.equal(call.result.structuredContent.assets[0].symbol, "wNVDAx");
+  const bad = (await (await app(rpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "elysium_get_asset", arguments: {} } }), e)).json()) as any;
   assert.equal(bad.error.code, -32602);
-  const unknown = (await (await app(rpc({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "get_asset", arguments: { symbol: "ZZZZ" } } }), e)).json()) as any;
+  const unknown = (await (await app(rpc({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "elysium_get_asset", arguments: { symbol: "ZZZZ" } } }), e)).json()) as any;
   assert.equal(unknown.result.isError, true);
   assert.match(unknown.result.content[0].text, /unknown_symbol/);
 });
 
 test("MCP: past the free calls a tool answers with payment instructions and the 402 terms", async () => {
   const e = env();
-  for (let i = 0; i < 50; i++) await app(get("/v1/assets"), e);
-  const r = (await (await app(rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_assets", arguments: {} } }), e)).json()) as any;
+  for (let i = 0; i < 50; i++) await app(get("/v1/elysium/assets"), e);
+  const r = (await (await app(rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "elysium_list_assets", arguments: {} } }), e)).json()) as any;
   assert.equal(r.result.isError, true);
   assert.match(r.result.content[0].text, /payment_signature/);
   assert.equal(r.result.structuredContent.accepts[0].amount, "20000");

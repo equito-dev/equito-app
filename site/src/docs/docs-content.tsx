@@ -68,12 +68,6 @@ const price = (e: Entry) => (e.units === 0 ? 'Free' : callPrice(e.units))
 
 function example(e: Entry): string {
   const path = e.example.replace('{id}', 'al_…')
-  if (e.method === 'POST' && e.path === '/trade/build') {
-    return `curl -X POST ${API}/v1/trade/build \\\n  -H 'content-type: application/json' \\\n  -d '{"symbol":"NVDA","side":"buy","amount":"100","recipient":"0xYourWallet"}'`
-  }
-  if (e.method === 'POST' && e.path === '/alerts') {
-    return `curl -X POST ${API}/v1/alerts \\\n  -H 'content-type: application/json' \\\n  -d '{"symbol":"NVDA","metric":"premium_pct","op":"above","value":1,"webhookUrl":"https://example.com/hook"}'`
-  }
   if (e.method === 'POST' && e.path === '/elysium/trade/build') {
     return `curl -X POST ${API}/v1/elysium/trade/build \\\n  -H 'content-type: application/json' \\\n  -d '{"symbol":"wNVDAx","side":"buy","amount":"100","recipient":"0xYourWallet"}'`
   }
@@ -114,17 +108,14 @@ function Endpoint({ e }: { e: Entry }) {
   )
 }
 
-const ELYSIUM_TOOLS = CATALOG.filter((e) => e.path.startsWith('/elysium')).map((e) => e.tool)
-
 const REFERENCE: { slug: string; title: string; lead: string; tools: string[] }[] = [
-  { slug: 'api/assets', title: 'Assets and prices', lead: 'The token registry from Robinhood, live prices and candles.', tools: ['list_assets', 'get_asset', 'get_price', 'get_history'] },
-  { slug: 'api/stats', title: 'Stats and premium', lead: 'How far each token trades from the real stock, and how deep its pools are.', tools: ['get_stats', 'list_stats'] },
-  { slug: 'api/trading', title: 'Quotes and trades', lead: 'A real Uniswap quote, then unsigned transactions your wallet signs.', tools: ['get_quote', 'build_trade'] },
-  { slug: 'api/portfolio', title: 'Portfolio', lead: 'Every stock token a wallet holds, valued live.', tools: ['get_portfolio'] },
-  { slug: 'api/research', title: 'Research and corporate actions', lead: 'SEC fundamentals, filings, dividends and splits.', tools: ['get_research', 'corporate_actions'] },
-  { slug: 'api/launches', title: 'Launches', lead: 'New tokens launched on Robinhood Chain, with ticker reuse counts.', tools: ['list_launches'] },
-  { slug: 'api/alerts', title: 'Alerts', lead: 'Signed webhooks when a metric crosses your line.', tools: ['create_alert', 'get_alert', 'delete_alert'] },
-  { slug: 'api/elysium', title: 'Elysium endpoints', lead: 'Stock tokens on Elysium (chain 99901), priced from their real pools against the Hyperliquid xyz perp.', tools: ELYSIUM_TOOLS },
+  { slug: 'api/assets', title: 'Assets and prices', lead: 'Every listed stock token on Elysium, the Hyperliquid perp it trades around, and candles.', tools: ['elysium_list_assets', 'elysium_get_asset', 'elysium_get_price', 'elysium_get_history'] },
+  { slug: 'api/stats', title: 'Stats and premium', lead: 'How far each token trades from the perp mark, and how deep its pools are.', tools: ['elysium_get_stats', 'elysium_list_stats'] },
+  { slug: 'api/trading', title: 'Quotes and trades', lead: 'A real Uniswap v4 or Ramses quote, then unsigned transactions your wallet signs.', tools: ['elysium_get_quote', 'elysium_build_trade'] },
+  { slug: 'api/portfolio', title: 'Portfolio', lead: 'Every listed stock token a wallet holds on Elysium, valued live.', tools: ['elysium_get_portfolio'] },
+  { slug: 'api/research', title: 'Research', lead: 'SEC fundamentals and filings for the company behind a token.', tools: ['elysium_get_research'] },
+  { slug: 'api/launches', title: 'Launches', lead: 'New tokens launched on Montra on Elysium, with ticker reuse counts.', tools: ['elysium_list_launches'] },
+  { slug: 'api/alerts', title: 'Alerts', lead: 'Signed webhooks when a metric crosses your line.', tools: ['elysium_create_alert', 'get_alert', 'delete_alert'] },
 ]
 
 function referencePage(slug: string, title: string, lead: string, endpoints: Entry[]): DocPage {
@@ -152,25 +143,23 @@ export const GROUPS: DocGroup[] = [
       {
         slug: '',
         title: 'Introduction',
-        lead: 'Stock token data your AI agent can call, pay for and act on.',
+        lead: 'Stock token data on Elysium that your AI agent can call, pay for and act on.',
         body: () => (
           <>
             <P>
-              Robinhood Chain carries tokens that track real shares: NVDA, AAPL, TSLA and about two hundred more. Equito reads them
-              from Robinhood, from the Uniswap pools on chain and from SEC EDGAR, and answers in one shape for an agent or a developer.
-              An agent can look a token up, judge its price against the real stock, research the company, and turn a trade idea into
-              transactions that a person approves and signs.
-            </P>
-            <P>
-              Equito also covers stock tokens on Elysium (chain 99901): xStocks, EQX, Tape and Stockcore. See <A href="/docs/elysium">Elysium</A>.
+              Elysium (chain {ELYSIUM_CHAIN_ID}) carries tokens that track real shares, from several issuers: xStocks, EQX, Tape and
+              Stockcore. Equito lists them, reads their real pools, compares each pool price with the Hyperliquid xyz perp for the
+              same stock, adds SEC EDGAR facts, and answers in one shape for an agent or a developer. An agent can look a token up,
+              judge its price against the perp, research the company, and turn a trade idea into transactions that a person
+              approves and signs.
             </P>
             <H2>What an agent can do</H2>
             <List items={[
-              'Find every stock token and its contract, multiplier and status.',
-              'Compare the on-chain price with the real stock and see how deep the pools are.',
-              'Read SEC fundamentals, filings, dividends and splits.',
-              'Get a real Uniswap quote and an unsigned approve + swap.',
-              'Value a wallet, watch new launches and set webhook alerts.',
+              'Find every listed stock token, its issuer, contract and reference perp.',
+              'Compare each pool price with the perp mark and see how deep the pools are.',
+              'Read SEC fundamentals and filings for the company behind a token.',
+              'Get a real Uniswap v4 or Ramses quote and the unsigned transactions for the swap.',
+              'Value a wallet, watch new Montra launches and set webhook alerts.',
             ]} />
             <H2>How it fits together</H2>
             <Table
@@ -184,7 +173,7 @@ export const GROUPS: DocGroup[] = [
             <H2>Next steps</H2>
             <Cards items={[
               { href: '/docs/quickstart', title: 'Quickstart', body: 'Your first call in a minute, no key.' },
-              { href: '/docs/elysium', title: 'Elysium', body: 'Stock tokens on chain 99901, priced against the Hyperliquid perp.' },
+              { href: '/docs/elysium', title: 'How the data works', body: 'Issuers, trusted pools and the Hyperliquid perp as reference.' },
               { href: '/docs/keys', title: 'Prepaid keys', body: 'Fund a key with USDC on Elysium instead of paying per call.' },
               { href: '/docs/mcp', title: 'Connect your agent', body: 'Claude Code, Cursor, Hermes or any MCP client.' },
               { href: '/docs/skills', title: 'Install the skill', body: 'npx skills add, for agents that read skills.' },
@@ -201,14 +190,14 @@ export const GROUPS: DocGroup[] = [
           <>
             <H2>1. Read a token</H2>
             <P>The first {FREE_CALLS_PER_DAY} calls of the day from your IP are free.</P>
-            <Block code={`curl ${API}/v1/stats/NVDA`} />
-            <P>You get Robinhood's price (<C>tokenPrice</C>), the Uniswap price (<C>dexPrice</C>), the gap between them (<C>premiumPct</C>) and every pool's depth. <A href="/docs/numbers">What the numbers mean</A>.</P>
+            <Block code={`curl ${API}/v1/elysium/stats/NVDA`} />
+            <P>You get the Hyperliquid perp for NVDA and every issuer's NVDA token, deepest first. Each token has its pool price (<C>priceUsd</C>), its gap to the perp mark (<C>premiumPct</C>), its pool depth (<C>liquidityUsd</C>) and the pools themselves. <A href="/docs/numbers">What the numbers mean</A>.</P>
             <H2>2. Get a quote</H2>
-            <Block code={`curl "${API}/v1/quote?symbol=NVDA&side=buy&amount=100"`} />
-            <P><C>side=buy</C> spends <C>amount</C> USDG; <C>side=sell</C> spends <C>amount</C> tokens.</P>
+            <Block code={`curl "${API}/v1/elysium/quote?symbol=wNVDAx&side=buy&amount=100"`} />
+            <P>A quote is for one token, so give its symbol (<C>wNVDAx</C>) or address. <C>side=buy</C> spends <C>amount</C> USDC (or HYPE with <C>with=HYPE</C>); <C>side=sell</C> spends <C>amount</C> tokens.</P>
             <H2>3. Build the trade</H2>
-            <Block code={`curl -X POST ${API}/v1/trade/build \\\n  -H 'content-type: application/json' \\\n  -d '{"symbol":"NVDA","side":"buy","amount":"100","recipient":"0xYourWallet"}'`} />
-            <P>The answer holds two unsigned transactions, approve then swap. Check them, then sign and send them from your wallet.</P>
+            <Block code={`curl -X POST ${API}/v1/elysium/trade/build \\\n  -H 'content-type: application/json' \\\n  -d '{"symbol":"wNVDAx","side":"buy","amount":"100","recipient":"0xYourWallet"}'`} />
+            <P>The answer holds unsigned transactions, approvals first and the swap last. Check them, then sign and send them from your wallet, in order.</P>
             <H2>4. Hand it to your agent</H2>
             <P>Same calls, as tools: <A href="/docs/mcp">add the MCP server</A> or <A href="/docs/skills">install the skill</A>.</P>
           </>
@@ -217,13 +206,13 @@ export const GROUPS: DocGroup[] = [
       {
         slug: 'elysium',
         title: 'Elysium',
-        lead: 'Stock tokens on Elysium (chain 99901), priced from their real pools against the Hyperliquid perp.',
+        lead: `Stock tokens on Elysium (chain ${ELYSIUM_CHAIN_ID}), priced from their real pools against the Hyperliquid perp.`,
         body: () => (
           <>
             <P>
               Elysium has several issuers of stock tokens: xStocks, EQX, Tape and Stockcore. The same ticker can have a token from each.
               Equito lists them, reads their pools and compares each pool price with the Hyperliquid xyz perp for the same stock.
-              The Robinhood Chain endpoints keep working next to these.
+              Every data endpoint lives under <C>/v1/elysium</C>.
             </P>
             <H2>How to read it</H2>
             <List items={[
@@ -242,12 +231,12 @@ export const GROUPS: DocGroup[] = [
                 <C>{e.tool}</C>,
               ])}
             />
-            <P>Each call costs {callPrice()}; trade/build costs {callPrice(2)}. The first {FREE_CALLS_PER_DAY} calls a day per IP are free. Parameters and prices are on the <A href="/docs/api/elysium">Elysium reference page</A>.</P>
+            <P>Each call costs {callPrice()}; trade/build costs {callPrice(2)}. The first {FREE_CALLS_PER_DAY} calls a day per IP are free. Parameters and examples are in the <A href="/docs/api/assets">API reference</A>.</P>
             <H2>Examples</H2>
             <Block code={`# Every issuer's NVDA token, with pool price and premium over the perp mark\ncurl ${API}/v1/elysium/stats/NVDA\n\n# A real quote for one token: spend 100 USDC on wNVDAx\ncurl "${API}/v1/elysium/quote?symbol=wNVDAx&side=buy&amount=100"`} />
-            <P>Trades come back unsigned, as on Robinhood Chain. Check the transactions, then sign and send them from your wallet.</P>
+            <P>Trades come back unsigned. Check the transactions, then sign and send them from your wallet.</P>
             <Block code={`curl -X POST ${API}/v1/elysium/trade/build \\\n  -H 'content-type: application/json' \\\n  -d '{"symbol":"wNVDAx","side":"buy","amount":"100","recipient":"0xYourWallet"}'`} />
-            <Note>Elysium users can also pay with a <A href="/docs/keys">prepaid key</A>: send USDC on Elysium once, then call from the balance.</Note>
+            <Note>You can also pay with a <A href="/docs/keys">prepaid key</A>: send USDC on Elysium once, then call from the balance.</Note>
           </>
         ),
       },
@@ -261,7 +250,7 @@ export const GROUPS: DocGroup[] = [
             <Table head={['', 'Price', 'Note']} rows={[
               ['Free', `${FREE_CALLS_PER_DAY} calls a day per IP`, 'No key, no wallet'],
               ['Per call', callPrice(), 'x402 in USDC on Base or USDG on Robinhood Chain, or a prepaid key'],
-              ['trade/build', callPrice(2), 'Unsigned approve + swap, on both chains'],
+              ['trade/build', callPrice(2), 'Unsigned transactions for one swap'],
               ['$EQUITO holders', 'Half', 'Pay from the holding wallet'],
             ]} />
             <P>Two ways to pay once the free calls are gone: x402 per call from the agent's own wallet, or a <A href="/docs/keys">prepaid key</A> funded once with USDC on Elysium.</P>
@@ -302,7 +291,7 @@ export const GROUPS: DocGroup[] = [
             <P>The first deposit from a wallet answers 201 with a key, <C>eq_</C> and 64 hex characters. <b className="text-ink">It is shown once.</b> Save it. A second deposit from the same wallet tops up the same key: it answers 200 with the note "Added to this wallet's existing key." and no new key. Each transaction is credited once.</P>
             <H2>3. Use it</H2>
             <P>Send the key as the header <C>x-api-key</C>. Over MCP, pass it as the argument <C>api_key</C>.</P>
-            <Block code={`curl -H 'x-api-key: eq_…' ${API}/v1/stats/NVDA`} />
+            <Block code={`curl -H 'x-api-key: eq_…' ${API}/v1/elysium/stats/NVDA`} />
             <P>When the balance cannot cover a call, the answer is 402 with the code <C>balance_low</C>. A call that fails is not charged.</P>
             <H2>4. Check the balance</H2>
             <P>Every answer carries <C>x-balance-usd</C>, what is left after that call. <C>GET /v1/keys/me</C> reads it without a charge, with the owner wallet, the total deposited and the number of calls.</P>
@@ -418,7 +407,7 @@ export const GROUPS: DocGroup[] = [
             <P>Or straight from the site:</P>
             <Block code={`hermes skills install ${SITE}/SKILL.md`} />
             <H2>4. Ask</H2>
-            <P>Try: “What is NVDA's premium on Robinhood Chain right now, and how deep is its pool?” Hermes calls <C>get_stats</C> and explains the answer.</P>
+            <P>Try: “Which NVDA token on Elysium trades closest to the perp right now, and how deep are its pools?” Hermes calls <C>elysium_get_stats</C> and explains the answer.</P>
           </>
         ),
       },
@@ -463,39 +452,28 @@ const eq = new Equito({
   // or skip x402 and spend a prepaid key: apiKey: "eq_..."
 });
 
-const nvda = await eq.stats("NVDA");
-const quote = await eq.quote({ symbol: "NVDA", side: "buy", amount: 100 });
-const trade = await eq.buildTrade({ symbol: "NVDA", side: "buy", amount: 100, recipient: "0xYourWallet" });
-// trade.transactions: unsigned approve + swap. Check them, then sign and send from your wallet.
-
-const ely = await eq.elysium.stats("NVDA"); // every issuer's NVDA token on Elysium`} />
+const nvda = await eq.elysium.stats("NVDA"); // every issuer's NVDA token: priceUsd, premiumPct, liquidityUsd
+const quote = await eq.elysium.quote({ symbol: "wNVDAx", side: "buy", amount: 100 });
+const trade = await eq.elysium.buildTrade({ symbol: "wNVDAx", side: "buy", amount: 100, recipient: "0xYourWallet" });
+// trade.transactions: unsigned. Check them, then sign and send from your wallet, in order.`} />
             <H2>Methods</H2>
             <Table head={['Method', 'Endpoint']} rows={[
-              ['assets() · asset(symbol)', '/v1/assets'],
-              ['price(symbol)', '/v1/prices/{symbol}'],
-              ['stats(symbol) · stats({ sort })', '/v1/stats'],
-              ['history(symbol, { interval, days })', '/v1/history/{symbol}'],
-              ['quote({ symbol, side, amount })', '/v1/quote'],
-              ['buildTrade({ …, recipient, slippageBps })', '/v1/trade/build'],
-              ['portfolio(address)', '/v1/portfolio/{address}'],
-              ['corporateActions(symbol?)', '/v1/corporate-actions'],
-              ['research(symbol, { filings })', '/v1/research/{symbol}'],
-              ['markets({ hours, limit })', '/v1/markets'],
-              ['createAlert(…) · alert(id) · deleteAlert(id)', '/v1/alerts'],
-              ['pricing()', '/v1/pricing'],
-              ['claimKey({ txHash, signature }) · rotateKey({ timestamp, signature }) · keyInfo()', '/v1/keys'],
-              ['elysium.assets() · elysium.asset(symbol)', '/v1/elysium/assets'],
-              ['elysium.price(symbol)', '/v1/elysium/prices/{symbol}'],
-              ['elysium.stats(symbol) · elysium.stats({ sort })', '/v1/elysium/stats'],
+              ['elysium.assets() · elysium.asset(query)', '/v1/elysium/assets'],
+              ['elysium.price(query)', '/v1/elysium/prices/{query}'],
+              ['elysium.stats(query) · elysium.stats({ sort })', '/v1/elysium/stats'],
               ['elysium.history(symbol, { interval, days })', '/v1/elysium/history/{symbol}'],
               ['elysium.quote({ symbol, side, amount, with })', '/v1/elysium/quote'],
-              ['elysium.buildTrade({ …, recipient, slippageBps })', '/v1/elysium/trade/build'],
+              ['elysium.buildTrade({ …, recipient, with, slippageBps })', '/v1/elysium/trade/build'],
               ['elysium.portfolio(address)', '/v1/elysium/portfolio/{address}'],
-              ['elysium.research(symbol)', '/v1/elysium/research/{symbol}'],
+              ['elysium.research(query, { filings })', '/v1/elysium/research/{query}'],
               ['elysium.launches({ hours, limit })', '/v1/elysium/launches'],
               ['elysium.createAlert(…)', '/v1/elysium/alerts'],
+              ['alert(id) · deleteAlert(id)', '/v1/alerts/{id}'],
+              ['pricing()', '/v1/pricing'],
+              ['claimKey({ txHash, signature }) · rotateKey({ timestamp, signature }) · keyInfo()', '/v1/keys'],
             ].map(([m, e]) => [<C>{m}</C>, <span className="font-mono text-xs">{e}</span>])} />
             <P>Errors throw <C>EquitoError</C> with <C>status</C>, <C>code</C> and, on 402, the payment terms.</P>
+            <Note>Version 0.2.0 removed the Robinhood Chain data methods (<C>eq.stats</C>, <C>eq.quote</C>, <C>eq.buildTrade</C> and the rest) because the API no longer serves that data. The same calls live under <C>eq.elysium</C>.</Note>
           </>
         ),
       },
@@ -511,12 +489,13 @@ const ely = await eq.elysium.stats("NVDA"); // every issuer's NVDA token on Elys
         lead: 'Where each figure comes from, and when it can mislead.',
         body: () => (
           <Table head={['Field', 'Meaning']} rows={[
-            [<C>tokenPrice</C>, "Robinhood's own price for one token: the middle of its token bid/ask, already times the multiplier. null when the bid/ask spread is wider than 5%, which happens outside US market hours; priceNote then says so."],
-            [<C>spreadPct</C>, "How far apart Robinhood's bid and ask are, in percent. Under 1% in market hours; tens of percent when the market is closed."],
-            [<C>dexPrice</C>, "The deepest Uniswap v3 USDG pool. A pool counts only with in-range liquidity, both tokens inside and a price within 10x of Robinhood's."],
-            [<C>premiumPct</C>, 'dexPrice against tokenPrice, in percent. Positive means the token costs more on chain. null whenever tokenPrice is null.'],
-            [<C>liquidityUsd</C>, "Every USDG pool of the token, both sides, valued at Robinhood's price, or at the pool's own price when Robinhood has none."],
-            ['Lists, candles, launches', 'From a collector that reads the chain about once an hour; each answer says when.'],
+            [<C>perp.mark</C>, 'The mark price of the Hyperliquid xyz perp for the same stock, read live. It is the reference every issuer trades around.'],
+            [<C>priceUsd</C>, "The token's price in its deepest trusted pool. A pool counts only when the stock token is the base, the DEX is a named one (Uniswap, Ramses) and the quote is USDC, HYPE or WHYPE. null when the token has no such pool, or its pools could not be read."],
+            [<C>premiumPct</C>, 'priceUsd against the perp mark, in percent. Positive means the token costs more than the perp. null when either price is missing.'],
+            [<C>liquidityUsd</C>, "Every trusted pool of the token added together."],
+            [<C>volume24hUsd</C>, 'Trading volume over the last 24 hours, added over the same trusted pools.'],
+            [<C>unavailable</C>, 'Sources that could not be read this time, for example hyperliquid or pools:wNVDAx. Their fields come back null.'],
+            ['Pools, candles, launches', 'From a collector that runs about every 15 minutes, sometimes later. Pool answers older than 3 hours are not served as current prices.'],
           ]} />
         ),
       },
@@ -528,8 +507,8 @@ const ely = await eq.elysium.stats("NVDA"); // every issuer's NVDA token on Elys
           <>
             <P>Wallets holding 2,000,000 $EQUITO pay half for every paid call. The balance is read live on each call, and the payment must come from that wallet: send <C>x-holder: &lt;address&gt;</C> and pay from it.</P>
             {TOKEN_ADDRESS
-              ? <P>Contract on Robinhood Chain: <C>{TOKEN_ADDRESS}</C>. This is the only Equito token.</P>
-              : <Note>The token launches on Pons once the API is live. Until then no contract is official; anything claiming to be $EQUITO is not ours.</Note>}
+              ? <P>Contract on Elysium: <C>{TOKEN_ADDRESS}</C>. This is the only Equito token.</P>
+              : <Note>The token has not launched yet. It launches on Montra on Elysium. Until then no contract is official; anything claiming to be $EQUITO is not ours.</Note>}
           </>
         ),
       },

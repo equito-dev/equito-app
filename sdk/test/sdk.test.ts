@@ -7,12 +7,10 @@ import { DEFAULT_BASE_URL, Equito, EquitoError, depositMessage, rotateMessage, v
 
 const PAY_TO = "0x759Cf0e19d45c1dCA28977703b69Fd93a3f6a136";
 const PAYER = "0x1111111111111111111111111111111111111111";
-const NVDA = "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC";
 
+// The Elysium asset list is built into the API, so these calls need no upstream; only the facilitator is faked.
 const upstream = (async (input: RequestInfo | URL) => {
   const url = String(input);
-  if (url.endsWith("/rhj/assets")) return Response.json({ assets: [{ tokenSymbol: "NVDA", tokenName: "NVIDIA", deployments: [{ contractAddress: NVDA, chainId: 4663 }], currentMultiplier: 1 }] });
-  if (url.endsWith("/rhj/prices/NVDA")) return Response.json({ quotes: [{ tokenSymbol: "NVDA", bid: "150", ask: "152", tokenBid: "150", tokenAsk: "152" }] });
   if (url.endsWith("/verify")) return Response.json({ isValid: true, payer: PAYER });
   if (url.endsWith("/settle")) return Response.json({ success: true, transaction: "0xfeed", network: "eip155:4663", payer: PAYER });
   return new Response("nf", { status: 404 });
@@ -44,26 +42,27 @@ function client(opts: ConstructorParameters<typeof Equito>[0] = {}) {
   return new Equito({ baseUrl: "https://api.equito.pro", fetch: viaApp, ...opts });
 }
 
-test("reads assets and prices and tracks the free calls left", async () => {
+test("reads the Elysium tokens and tracks the free calls left", async () => {
   const eq = client();
-  const assets = await eq.assets();
-  assert.equal(assets[0].symbol, "NVDA");
+  const list = await eq.elysium.assets();
+  assert.equal(list.chainId, 99901);
+  assert.ok(list.assets.some((a) => a.symbol === "wNVDAx"));
   assert.equal(eq.last.freeCallsLeft, 49);
-  const p = await eq.price("nvda");
-  assert.equal(p.tokenPrice, 151);
+  const nvda = await eq.elysium.asset("NVDA");
+  assert.ok(nvda.assets.length > 1 && nvda.assets.every((a) => a.ticker === "NVDA"));
   assert.equal(eq.last.freeCallsLeft, 48);
 });
 
 test("API errors become EquitoError with the API's code", async () => {
   const eq = client();
-  await assert.rejects(eq.asset("ZZZZ"), (e: unknown) => e instanceof EquitoError && e.status === 404 && e.code === "unknown_symbol");
-  assert.throws(() => eq.price("<bad>"), TypeError);
+  await assert.rejects(eq.elysium.asset("ZZZZ"), (e: unknown) => e instanceof EquitoError && e.status === 404 && e.code === "unknown_symbol");
+  assert.throws(() => eq.elysium.price("<bad>"), TypeError);
 });
 
 test("past the free calls: EquitoError 402 with the terms when no pay function is given", async () => {
   const eq = client();
-  for (let i = 0; i < 50; i++) await eq.assets();
-  await assert.rejects(eq.assets(), (e: unknown) => e instanceof EquitoError && e.status === 402 && e.paymentRequired?.accepts[0].amount === "20000");
+  for (let i = 0; i < 50; i++) await eq.elysium.assets();
+  await assert.rejects(eq.elysium.assets(), (e: unknown) => e instanceof EquitoError && e.status === 402 && e.paymentRequired?.accepts[0].amount === "20000");
 });
 
 test("with pay, the SDK signs through your function and retries once; the answer carries the payment receipt", async () => {
@@ -75,9 +74,9 @@ test("with pay, the SDK signs through your function and retries once; the answer
       return btoa(JSON.stringify({ x402Version: 2, accepted: req, payload: { authorization: { from: PAYER } } }));
     },
   });
-  for (let i = 0; i < 50; i++) await eq.assets();
-  const assets = await eq.assets();
-  assert.equal(assets.length, 1);
+  for (let i = 0; i < 50; i++) await eq.elysium.assets();
+  const list = await eq.elysium.assets();
+  assert.ok(list.assets.length > 0);
   assert.deepEqual(seen, ["20000"]);
   assert.ok(eq.last.paymentResponse);
   assert.equal(JSON.parse(atob(eq.last.paymentResponse!)).transaction, "0xfeed");
@@ -105,6 +104,22 @@ test("the published package points at the live API and quotes the API's own pric
   assert.ok(readme.includes(`MCP: ${API_URL}/mcp`));
 });
 
+test("0.2.0: the Robinhood Chain data methods are gone; alerts, pricing and keys stay on the top-level class", () => {
+  const eq = new Equito() as unknown as Record<string, unknown>;
+  for (const m of ["assets", "asset", "price", "stats", "history", "quote", "buildTrade", "portfolio", "corporateActions", "research", "markets", "createAlert"]) {
+    assert.equal(eq[m], undefined, m);
+  }
+  for (const m of ["pricing", "alert", "deleteAlert", "claimKey", "rotateKey", "keyInfo"]) assert.equal(typeof eq[m], "function", m);
+});
+
+test("alert(id) and deleteAlert(id) hit the shared alert paths", async () => {
+  const { seen, f } = recorder(() => Response.json({ alert: { id: "a1" } }));
+  const eq = new Equito({ fetch: f });
+  assert.equal((await eq.alert("a1")).id, "a1");
+  await eq.deleteAlert("a1");
+  assert.deepEqual(seen.map((r) => `${r.method} ${r.url.pathname}`), ["GET /v1/alerts/a1", "DELETE /v1/alerts/a1"]);
+});
+
 // ---- payment choice, api key, Elysium: a fake fetch that records requests ----
 const BASE_OFFER = { scheme: "exact", network: "eip155:8453", amount: "20000", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: PAY_TO, maxTimeoutSeconds: 60, extra: { name: "USD Coin", version: "2" } } as const;
 const RH_OFFER = { ...BASE_OFFER, network: "eip155:4663", asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", extra: { name: "Global Dollar", version: "1" } } as const;
@@ -123,8 +138,8 @@ function recorder(answer: (req: { url: URL; method: string; headers: Headers; bo
 test("apiKey goes out as x-api-key on every call and the balance header is read; a bad key is refused up front", async () => {
   const { seen, f } = recorder(() => Response.json({ assets: [] }, { headers: { "x-balance-usd": "1.96" } }));
   const eq = new Equito({ fetch: f, apiKey: KEY });
-  await eq.assets();
-  await eq.asset("nvda").catch(() => {});
+  await eq.elysium.assets();
+  await eq.elysium.asset("NVDA").catch(() => {});
   assert.equal(seen.length, 2);
   assert.ok(seen.every((r) => r.headers.get("x-api-key") === KEY));
   assert.equal(eq.last.balanceUsd, 1.96);
@@ -151,7 +166,7 @@ test("key endpoints: claim, rotate and me hit the right paths with the right bod
 test("a 402 with no offers (key out of balance) is the API's own error, not a payment attempt", async () => {
   const { f } = recorder(() => Response.json({ error: { code: "balance_low", message: "This key has $0 left." } }, { status: 402 }));
   const eq = new Equito({ fetch: f, apiKey: KEY, pay: async () => { throw new Error("must not pay"); } });
-  await assert.rejects(eq.assets(), (e: unknown) => e instanceof EquitoError && e.status === 402 && e.code === "balance_low");
+  await assert.rejects(eq.elysium.assets(), (e: unknown) => e instanceof EquitoError && e.status === 402 && e.code === "balance_low");
 });
 
 function payFlow(opts: Partial<ConstructorParameters<typeof Equito>[0]>) {
@@ -164,28 +179,28 @@ function payFlow(opts: Partial<ConstructorParameters<typeof Equito>[0]>) {
 
 test("pay: the first offer (USDC on Base) is signed by default", async () => {
   const { eq, paid, seen } = payFlow({});
-  await eq.assets();
+  await eq.elysium.assets();
   assert.deepEqual(paid, ["eip155:8453"]);
   assert.equal(seen[1].headers.get("payment-signature"), "sig-eip155:8453");
 });
 
-test("pay: network picks the Robinhood offer, a list is tried in order, choose wins", async () => {
+test("pay: network picks the USDG offer, a list is tried in order, choose wins", async () => {
   const a = payFlow({ network: "eip155:4663" });
-  await a.eq.assets();
+  await a.eq.elysium.assets();
   assert.deepEqual(a.paid, ["eip155:4663"]);
 
   const b = payFlow({ network: ["eip155:1", "eip155:4663", "eip155:8453"] });
-  await b.eq.assets();
+  await b.eq.elysium.assets();
   assert.deepEqual(b.paid, ["eip155:4663"]);
 
   const c = payFlow({ network: "eip155:8453", choose: (accepts) => accepts[1] });
-  await c.eq.assets();
+  await c.eq.elysium.assets();
   assert.deepEqual(c.paid, ["eip155:4663"]);
 });
 
 test("pay: no offered network matches -> nothing is paid and EquitoError says why", async () => {
   const { eq, paid, seen } = payFlow({ network: "eip155:1" });
-  await assert.rejects(eq.assets(), (e: unknown) => e instanceof EquitoError && e.status === 402 && e.code === "no_supported_offer" && e.paymentRequired?.accepts.length === 2);
+  await assert.rejects(eq.elysium.assets(), (e: unknown) => e instanceof EquitoError && e.status === 402 && e.code === "no_supported_offer" && e.paymentRequired?.accepts.length === 2);
   assert.deepEqual(paid, []);
   assert.equal(seen.length, 1);
 });
