@@ -10,10 +10,20 @@ import { ApiError, json } from "./http.ts";
 import type { D1Like } from "./store.ts";
 
 export const METRICS = ["token_price", "dex_price", "premium_pct", "liquidity_usd"] as const;
+export const ELYSIUM_METRICS = ["price_usd", "perp_mark", "premium_pct", "liquidity_usd"] as const;
 export const ALERT_DAYS = 7;
 export const MAX_ALERTS_PER_IP = 10;
 const MAX_CHECK_PER_RUN = 200;
-type Metric = (typeof METRICS)[number];
+type Metric = (typeof METRICS)[number] | (typeof ELYSIUM_METRICS)[number];
+
+// What an alert can watch on each chain: the stats table its numbers come from, its metrics, and how a symbol is
+// written there (Robinhood tickers are upper case; Elysium token symbols keep their case: wNVDAx).
+export type Chain = "robinhood" | "elysium";
+type Target = { table: string; metrics: readonly Metric[]; symbol: (raw: string) => string | null; name: string };
+const TARGETS: Record<Chain, Target> = {
+  robinhood: { table: "token_stats", metrics: METRICS, name: "Robinhood Chain", symbol: (raw) => (/^[A-Z][A-Z0-9.\-]{0,11}$/.test(raw.toUpperCase()) ? raw.toUpperCase() : null) },
+  elysium: { table: "elysium_stats", metrics: ELYSIUM_METRICS, name: "Elysium", symbol: (raw) => (/^[A-Za-z][A-Za-z0-9.\-]{0,11}$/.test(raw) ? raw : null) },
+};
 
 const randomHex = (bytes: number) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -34,7 +44,7 @@ export function safeWebhook(raw: unknown): string | null {
 }
 
 type AlertDb = {
-  id: string; symbol: string; metric: Metric; op: "above" | "below"; value: number; webhook: string; secret: string; owner_key: string;
+  id: string; chain: Chain; symbol: string; metric: Metric; op: "above" | "below"; value: number; webhook: string; secret: string; owner_key: string;
   created_at: number; expires_at: number; met: number | null; last_value: number | null; last_checked: number | null;
   fired: number; last_fired: number | null; last_status: number | null;
 };
@@ -42,6 +52,7 @@ type AlertDb = {
 const iso = (ms: number | null) => (ms ? new Date(ms).toISOString() : null);
 const view = (a: AlertDb) => ({
   id: a.id,
+  chain: a.chain,
   symbol: a.symbol,
   metric: a.metric,
   op: a.op,
@@ -57,7 +68,9 @@ const view = (a: AlertDb) => ({
   lastStatus: a.last_status,
 });
 
-export async function createAlert(db: D1Like | undefined, req: Request, ownerKey: string, now: () => number, symbolExists: (s: string) => Promise<boolean>): Promise<Response> {
+// symbolExists gets the symbol as `chain` writes it. Elysium alerts take the token's own symbol (wNVDAx), not a ticker.
+export async function createAlert(db: D1Like | undefined, req: Request, ownerKey: string, now: () => number, symbolExists: (s: string) => Promise<boolean>, chain: Chain = "robinhood"): Promise<Response> {
+  const target = TARGETS[chain];
   if (!db) throw new ApiError(503, "data_off", "Alerts are not set up on this server.");
   const raw = await req.text();
   if (raw.length > 4096) throw new ApiError(413, "body_too_large", "Send a small JSON body.");
@@ -67,25 +80,25 @@ export async function createAlert(db: D1Like | undefined, req: Request, ownerKey
   } catch {
     throw new ApiError(400, "invalid_json", 'Send JSON: { "symbol", "metric", "op", "value", "webhookUrl" }.');
   }
-  const symbol = String(b.symbol ?? "").trim().toUpperCase();
-  if (!/^[A-Z][A-Z0-9.\-]{0,11}$/.test(symbol)) throw new ApiError(400, "invalid_symbol", "Send a ticker like NVDA.");
+  const symbol = target.symbol(String(b.symbol ?? "").trim());
+  if (!symbol) throw new ApiError(400, "invalid_symbol", chain === "elysium" ? "Send a token symbol like wNVDAx." : "Send a ticker like NVDA.");
   const metric = String(b.metric ?? "") as Metric;
-  if (!METRICS.includes(metric)) throw new ApiError(400, "invalid_metric", `metric must be one of ${METRICS.join(", ")}.`);
+  if (!target.metrics.includes(metric)) throw new ApiError(400, "invalid_metric", `metric must be one of ${target.metrics.join(", ")}.`);
   const op = String(b.op ?? "");
   if (op !== "above" && op !== "below") throw new ApiError(400, "invalid_op", "op must be above or below.");
   const value = Number(b.value);
   if (typeof b.value !== "number" || !Number.isFinite(value)) throw new ApiError(400, "invalid_value", "value must be a number (percent for premium_pct, USD otherwise).");
   const webhook = safeWebhook(b.webhookUrl);
   if (!webhook) throw new ApiError(400, "invalid_webhook", "webhookUrl must be a public https URL with a host name.");
-  if (!(await symbolExists(symbol))) throw new ApiError(404, "unknown_symbol", `${symbol} is not a stock token on Robinhood Chain.`);
+  if (!(await symbolExists(symbol))) throw new ApiError(404, "unknown_symbol", `${symbol} is not a stock token on ${target.name}.`);
   const t = now();
   const active = await db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE owner_key = ? AND expires_at > ?").bind(ownerKey, t).first<{ n: number }>();
   if ((active?.n ?? 0) >= MAX_ALERTS_PER_IP) throw new ApiError(429, "alert_limit", `At most ${MAX_ALERTS_PER_IP} active alerts per caller. Delete one first.`);
   const id = "al_" + randomHex(16);
   const secret = randomHex(32);
   await db
-    .prepare("INSERT INTO alerts (id, symbol, metric, op, value, webhook, secret, owner_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(id, symbol, metric, op, value, webhook, secret, ownerKey, t, t + ALERT_DAYS * 86_400_000)
+    .prepare("INSERT INTO alerts (id, chain, symbol, metric, op, value, webhook, secret, owner_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, chain, symbol, metric, op, value, webhook, secret, ownerKey, t, t + ALERT_DAYS * 86_400_000)
     .run();
   const a = await db.prepare("SELECT * FROM alerts WHERE id = ?").bind(id).first<AlertDb>();
   return json(201, { alert: view(a!), webhookSecret: secret, note: "Keep the id: it is the only key to this alert. The secret is shown only now." });
@@ -114,24 +127,26 @@ async function sign(secret: string, payload: string): Promise<string> {
   return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-type Joined = AlertDb & { s_token_price: number | null; s_dex_price: number | null; s_premium_pct: number | null; s_liquidity_usd: number | null; s_updated_at: number };
+type Joined = AlertDb & { s_value: number | null; s_updated_at: number };
 
-// Runs after each snapshot: every live alert whose token has numbers newer than its last check.
-export async function checkAlerts(db: D1Like, f: typeof fetch, now: () => number): Promise<{ checked: number; fired: number }> {
+// Runs after each snapshot of `chain`: every live alert on that chain whose token has numbers newer than its last check.
+export async function checkAlerts(db: D1Like, f: typeof fetch, now: () => number, chain: Chain = "robinhood"): Promise<{ checked: number; fired: number }> {
   const t = now();
+  const target = TARGETS[chain];
+  // The metric names are a fixed list, so they can pick the column; nothing from a caller reaches this SQL text.
+  const valueOf = target.metrics.map((m) => `WHEN '${m}' THEN s.${m}`).join(" ");
   const { results } = await db
     .prepare(
-      `SELECT a.*, s.token_price AS s_token_price, s.dex_price AS s_dex_price, s.premium_pct AS s_premium_pct,
-              s.liquidity_usd AS s_liquidity_usd, s.updated_at AS s_updated_at
-       FROM alerts a JOIN token_stats s ON s.symbol = a.symbol
-       WHERE a.expires_at > ? AND (a.last_checked IS NULL OR s.updated_at > a.last_checked)
+      `SELECT a.*, CASE a.metric ${valueOf} END AS s_value, s.updated_at AS s_updated_at
+       FROM alerts a JOIN ${target.table} s ON s.symbol = a.symbol
+       WHERE a.chain = ? AND a.expires_at > ? AND (a.last_checked IS NULL OR s.updated_at > a.last_checked)
        LIMIT ${MAX_CHECK_PER_RUN}`,
     )
-    .bind(t)
+    .bind(chain, t)
     .all<Joined>();
   let fired = 0;
   for (const a of results) {
-    const value = { token_price: a.s_token_price, dex_price: a.s_dex_price, premium_pct: a.s_premium_pct, liquidity_usd: a.s_liquidity_usd }[a.metric];
+    const value = a.s_value;
     if (value === null || value === undefined) {
       await db.prepare("UPDATE alerts SET last_checked = ?, last_value = NULL WHERE id = ?").bind(a.s_updated_at, a.id).run();
       continue;

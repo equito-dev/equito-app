@@ -134,40 +134,55 @@ export async function listStats(db: D1Like | undefined, url: URL): Promise<Respo
 
 const INTERVALS: Record<string, number> = { "1h": 3600_000, "4h": 4 * 3600_000, "1d": 86_400_000 };
 
-// GET /v1/history/{symbol}?interval=1h|4h|1d&days=1..90: candles of Robinhood's token price from the collector's points,
-// with the DEX close and liquidity at the end of each bucket. A run lands about once an hour, so 1h is the finest.
-export async function getHistory(db: D1Like | undefined, symbol: string, url: URL, now: () => number): Promise<Response> {
-  if (!db) throw new ApiError(503, "data_off", "Market data is not set up on this server.");
+// interval and days from ?interval=1h|4h|1d&days=1..90, as a bucket length and a start time.
+export function historyWindow(url: URL, now: () => number): { interval: string; step: number; days: number; from: number } {
   const interval = url.searchParams.get("interval") ?? "1h";
   const step = INTERVALS[interval];
   if (!step) throw new ApiError(400, "invalid_interval", "interval must be 1h, 4h or 1d.");
   const days = Number(url.searchParams.get("days") ?? "7");
   if (!Number.isInteger(days) || days < 1 || days > 90) throw new ApiError(400, "invalid_days", "days must be a whole number from 1 to 90.");
-  const from = now() - days * 86_400_000;
+  return { interval, step, days, from: now() - days * 86_400_000 };
+}
+
+export type Candle<X> = { t: string; open: number; high: number; low: number; close: number; points: number } & X;
+
+// Points (oldest first) into OHLC candles of `price`; points without a price are skipped. `extra` adds end-of-bucket
+// fields: each keeps the last non-null value seen in the bucket.
+export function toCandles<P extends { ts: number }, X extends Record<string, number | null>>(points: P[], step: number, price: (p: P) => number | null, extra: (p: P) => X): Candle<X>[] {
+  const out: Candle<X>[] = [];
+  let cur: Candle<X> | null = null;
+  let curStart = -1;
+  for (const p of points) {
+    const v = price(p);
+    if (v === null) continue;
+    const start = Math.floor(p.ts / step) * step;
+    const x = extra(p);
+    if (start !== curStart) {
+      if (cur) out.push(cur);
+      curStart = start;
+      cur = { t: new Date(start).toISOString(), open: v, high: v, low: v, close: v, ...x, points: 1 };
+    } else if (cur) {
+      cur.high = Math.max(cur.high, v);
+      cur.low = Math.min(cur.low, v);
+      cur.close = v;
+      for (const k of Object.keys(x) as (keyof X)[]) (cur as X)[k] = (x[k] ?? (cur as X)[k]) as X[keyof X];
+      cur.points++;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+// GET /v1/history/{symbol}?interval=1h|4h|1d&days=1..90: candles of Robinhood's token price from the collector's points,
+// with the DEX close and liquidity at the end of each bucket. A run lands about once an hour, so 1h is the finest.
+export async function getHistory(db: D1Like | undefined, symbol: string, url: URL, now: () => number): Promise<Response> {
+  if (!db) throw new ApiError(503, "data_off", "Market data is not set up on this server.");
+  const { interval, step, days, from } = historyWindow(url, now);
   const { results } = await db
     .prepare("SELECT ts, token_price, dex_price, liquidity_usd FROM price_points WHERE symbol = ? AND ts >= ? ORDER BY ts ASC")
     .bind(symbol, from)
     .all<{ ts: number; token_price: number | null; dex_price: number | null; liquidity_usd: number | null }>();
-  const candles: { t: string; open: number; high: number; low: number; close: number; dexClose: number | null; liquidityUsd: number | null; points: number }[] = [];
-  let cur: (typeof candles)[number] | null = null;
-  let curStart = -1;
-  for (const p of results) {
-    if (p.token_price === null) continue;
-    const start = Math.floor(p.ts / step) * step;
-    if (start !== curStart) {
-      if (cur) candles.push(cur);
-      curStart = start;
-      cur = { t: new Date(start).toISOString(), open: p.token_price, high: p.token_price, low: p.token_price, close: p.token_price, dexClose: p.dex_price, liquidityUsd: p.liquidity_usd, points: 1 };
-    } else if (cur) {
-      cur.high = Math.max(cur.high, p.token_price);
-      cur.low = Math.min(cur.low, p.token_price);
-      cur.close = p.token_price;
-      cur.dexClose = p.dex_price ?? cur.dexClose;
-      cur.liquidityUsd = p.liquidity_usd ?? cur.liquidityUsd;
-      cur.points++;
-    }
-  }
-  if (cur) candles.push(cur);
+  const candles = toCandles(results, step, (p) => p.token_price, (p) => ({ dexClose: p.dex_price, liquidityUsd: p.liquidity_usd }));
   return json(200, { symbol, interval, days, count: candles.length, candles, source: "equito collector (Robinhood price, Uniswap v3 pools)" });
 }
 

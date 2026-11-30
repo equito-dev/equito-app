@@ -1,10 +1,11 @@
 // EVM chain reads (Robinhood Chain, Elysium) over plain JSON-RPC. Many eth_calls go out as ONE batched request (max
 // 100 per batch, the public node's limit), so a whole token's facts cost one round trip. A call that reverts comes back
 // as null, never a guess. viem only encodes and decodes; the transport is our own fetch so tests can hand in a fake.
-import { decodeFunctionResult, encodeFunctionData, type Abi } from "viem";
+import { decodeFunctionResult, encodeFunctionData, multicall3Abi, type Abi } from "viem";
 import { ApiError } from "./http.ts";
 
 export const PUBLIC_RPC = "https://rpc.mainnet.chain.robinhood.com";
+export const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11"; // same address on most chains; on Elysium since launch
 const MAX_BATCH = 100;
 
 export type Call = { to: string; abi: Abi; functionName: string; args?: readonly unknown[] };
@@ -132,6 +133,26 @@ export class Chain {
       });
     }
     return results;
+  }
+
+  // Many reads in ONE eth_call through Multicall3, for nodes that count every call inside a batch against a small rate
+  // limit: Elysium's public node (Conduit) refused 5 of 10 calls in one batch on 2026-11-30, while one multicall of
+  // any size is a single call. Each answer decoded, or null when that call failed. The multicall itself failing throws.
+  async multicall(list: Call[]): Promise<(unknown | null)[]> {
+    if (list.length === 0) return [];
+    const calls = list.map((c) => ({ target: c.to as `0x${string}`, allowFailure: true, callData: encodeFunctionData({ abi: c.abi, functionName: c.functionName, args: c.args ?? [] } as any) }));
+    const [raw] = await this.rpc([{ method: "eth_call", params: [{ to: MULTICALL3, data: encodeFunctionData({ abi: multicall3Abi, functionName: "aggregate3", args: [calls] }) }, "latest"] }]);
+    if (typeof raw !== "string" || raw === "0x") throw new ApiError(502, "chain_unavailable", `${this.label} could not be read just now. Try again shortly.`);
+    const results = decodeFunctionResult({ abi: multicall3Abi, functionName: "aggregate3", data: raw as `0x${string}` }) as readonly { success: boolean; returnData: `0x${string}` }[];
+    return list.map((c, i) => {
+      const r = results[i];
+      if (!r?.success || r.returnData === "0x") return null;
+      try {
+        return decodeFunctionResult({ abi: c.abi, functionName: c.functionName, data: r.returnData } as any);
+      } catch {
+        return null;
+      }
+    });
   }
 
   async call(c: Call): Promise<unknown | null> {
