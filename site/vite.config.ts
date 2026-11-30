@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 import { API_URL as API, SITE_URL as SITE } from '../api/src/hosts.ts'
+import { ELYSIUM_EXPLORER } from '../api/src/elysium-tokens.ts'
 import { FREE_CALLS_PER_DAY, callPrice } from '../api/src/x402.ts'
 import { PAGES, docHref, docTitle } from './src/docs/docs-content.tsx'
 
@@ -12,7 +13,7 @@ import { PAGES, docHref, docTitle } from './src/docs/docs-content.tsx'
 // server, the SDK and, once the token exists, its contract address. The CA comes from src/data/token.ts, the same
 // single setting the pages use, so launch day stays one change. Visitors with JavaScript never see the block.
 const REPO = 'https://github.com/equito-dev/equito-app'
-const EXPLORER = 'https://elysium.kinetiq.xyz/token/'
+const EXPLORER = `${ELYSIUM_EXPLORER}/token/`
 const ROOT = '<div id="root"></div>'
 const HEAD_END = '</head>'
 
@@ -64,7 +65,7 @@ export function routes(): Route[] {
     {
       path: '/stats',
       title: 'Stock token market stats · Equito',
-      description: 'The stock token market on Robinhood Chain: the deepest pools, the highest premium and the biggest discount against the real stock.',
+      description: 'The stock token market on Elysium: every pool with a price, how deep it is and how far it trades from the Hyperliquid perp, plus new Montra launches.',
     },
     ...PAGES.map((p) => ({ path: docHref(p.slug), title: docTitle(p), description: p.lead })),
   ]

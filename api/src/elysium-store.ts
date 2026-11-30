@@ -9,7 +9,7 @@ import { ElysiumPools, trustedPools } from "./elysium-pools.ts";
 import { poolIdOf, type PoolKey } from "./elysium-swap.ts";
 import { ISSUERS, tokensFor } from "./elysium-tokens.ts";
 import { ApiError, json } from "./http.ts";
-import { historyWindow, hourlySpark, ingestDb, toCandles, type D1Like } from "./store.ts";
+import { historyWindow, hourlySpark, ingestDb, median, toCandles, type D1Like } from "./store.ts";
 
 export async function snapshotElysium(db: D1Like, r: Readers, f: typeof fetch, now: () => number) {
   const ts = now();
@@ -55,6 +55,25 @@ export async function elysiumAlertSymbol(s: string): Promise<boolean> {
   return tokensFor(s).some((t) => t.symbol === s);
 }
 
+type StatsRow = { symbol: string; ticker: string; price_usd: number | null; perp_mark: number | null; premium_pct: number | null; liquidity_usd: number | null; updated_at: number };
+
+const listedToken = (symbol: string) => tokensFor(symbol).find((t) => t.symbol === symbol);
+
+// One elysium_stats row as the site's board and stats page show it.
+function poolRow<P extends number | null>(r: StatsRow & { price_usd: P }) {
+  const token = listedToken(r.symbol);
+  return {
+    symbol: r.symbol,
+    ticker: r.ticker,
+    name: token?.name ?? null,
+    issuer: token ? ISSUERS[token.issuer].name : null,
+    priceUsd: r.price_usd,
+    perpMark: r.perp_mark,
+    premiumPct: r.premium_pct,
+    liquidityUsd: r.liquidity_usd,
+  };
+}
+
 // GET /public/elysium-board: the website's market table and ticker tape. Free, not metered, cached 5 minutes. The deepest
 // Elysium tokens that have a pool price, from the last collector run, each with up to 24 hourly prices for a sparkline. One
 // read for the site, so visitors never spend their own free calls on it.
@@ -62,7 +81,7 @@ export async function getElysiumBoard(db: D1Like | undefined, now: () => number)
   if (!db) throw new ApiError(503, "data_off", "Market data is not set up on this server.");
   const { results: top } = await db
     .prepare("SELECT * FROM elysium_stats WHERE price_usd IS NOT NULL ORDER BY liquidity_usd DESC LIMIT 12")
-    .all<{ symbol: string; ticker: string; price_usd: number; perp_mark: number | null; premium_pct: number | null; liquidity_usd: number | null; updated_at: number }>();
+    .all<StatsRow & { price_usd: number }>();
   let spark = new Map<string, number[]>();
   if (top.length) {
     const marks = top.map(() => "?").join(",");
@@ -78,22 +97,54 @@ export async function getElysiumBoard(db: D1Like | undefined, now: () => number)
     {
       updatedAt: updated ? new Date(updated).toISOString() : null,
       tokens: top.map((r) => {
-        const token = tokensFor(r.symbol).find((t) => t.symbol === r.symbol);
         const pts = spark.get(r.symbol) ?? [];
         const first = pts[0];
         return {
-          symbol: r.symbol,
-          ticker: r.ticker,
-          name: token?.name ?? null,
-          issuer: token ? ISSUERS[token.issuer].name : null,
-          priceUsd: r.price_usd,
-          perpMark: r.perp_mark,
-          premiumPct: r.premium_pct,
-          liquidityUsd: r.liquidity_usd,
+          ...poolRow(r),
           changePct: first ? Math.round((r.price_usd / first - 1) * 10000) / 100 : null, // over the sparkline window
           spark: pts,
         };
       }),
+    },
+    { "cache-control": "public, max-age=300" },
+  );
+}
+
+// The Elysium market is small (about $200K across every pool on 2026-11-30), so the median premium counts pools from
+// $1,000 of depth; the Robinhood overview uses $10,000.
+const MEDIAN_MIN_DEPTH_USD = 1_000;
+
+// GET /public/elysium-overview: the website's /stats page. Free, not metered, cached 5 minutes. Every token with a pool
+// price from the last collector run, deepest first, plus Montra launches.
+export async function getElysiumOverview(db: D1Like | undefined, now: () => number): Promise<Response> {
+  if (!db) throw new ApiError(503, "data_off", "Market data is not set up on this server.");
+  const { results: all } = await db
+    .prepare("SELECT symbol, ticker, price_usd, perp_mark, premium_pct, liquidity_usd, updated_at FROM elysium_stats")
+    .all<StatsRow>();
+  const pooled = all.filter((r) => r.price_usd !== null).sort((a, b) => (b.liquidity_usd ?? 0) - (a.liquidity_usd ?? 0));
+  const premiums = pooled.filter((r) => r.premium_pct !== null && (r.liquidity_usd ?? 0) >= MEDIAN_MIN_DEPTH_USD).map((r) => r.premium_pct!);
+  const mid = median(premiums);
+  const launches = await db.prepare("SELECT COUNT(*) AS n FROM elysium_launches WHERE created_at >= ?").bind(now() - 24 * 3600_000).first<{ n: number }>();
+  const { results: newest } = await db
+    .prepare("SELECT token, symbol, name, quote_symbol, created_at FROM elysium_launches ORDER BY created_at DESC LIMIT 8")
+    .all<{ token: string; symbol: string | null; name: string | null; quote_symbol: string | null; created_at: number }>();
+  const updated = all.reduce((m, r) => Math.max(m, r.updated_at), 0);
+  return json(
+    200,
+    {
+      updatedAt: updated ? new Date(updated).toISOString() : null,
+      totals: {
+        tokens: all.length,
+        tokensWithPool: pooled.length,
+        issuersWithPool: new Set(pooled.map((r) => listedToken(r.symbol)?.issuer).filter(Boolean)).size,
+        liquidityUsd: Math.round(pooled.reduce((s, r) => s + (r.liquidity_usd ?? 0), 0)),
+        medianPremiumPct: mid === null ? null : Math.round(mid * 10_000) / 10_000,
+        premiumPools: premiums.length,
+        launches24h: launches?.n ?? 0,
+      },
+      pools: pooled.map(poolRow),
+      newestLaunches: newest.map((l) => ({ token: l.token, symbol: l.symbol, name: l.name, quoteSymbol: l.quote_symbol, createdAt: new Date(l.created_at).toISOString() })),
+      note: `Premium: the deepest trusted pool's price against the stock's Hyperliquid perp. The median counts pools with at least $${MEDIAN_MIN_DEPTH_USD.toLocaleString("en-US")} of depth.`,
     },
     { "cache-control": "public, max-age=300" },
   );
