@@ -279,27 +279,35 @@ export async function getMarkets(db: D1Like | undefined, url: URL, now: () => nu
 // ---- GET /public/board: the website's market table and ticker tape. Free, not metered, cached 5 minutes. ----
 // The top tokens by pool depth (with a working DEX price) from the last collector run, each with up to 24 hourly
 // Robinhood prices for a sparkline. One read for the site, so visitors never spend their own free calls on it.
+// Sparkline points per symbol: one per hour, the last of each hour. Rows must be sorted by time.
+export function hourlySpark(rows: { symbol: string; ts: number; price: number }[]): Map<string, number[]> {
+  const spark = new Map<string, number[]>();
+  const lastHour = new Map<string, number>();
+  for (const r of rows) {
+    const list = spark.get(r.symbol) ?? [];
+    const hour = Math.floor(r.ts / 3600_000);
+    if (list.length && lastHour.get(r.symbol) === hour) list[list.length - 1] = r.price;
+    else list.push(r.price);
+    lastHour.set(r.symbol, hour);
+    spark.set(r.symbol, list);
+  }
+  return spark;
+}
+
 export async function getBoard(db: D1Like | undefined, now: () => number): Promise<Response> {
   if (!db) throw new ApiError(503, "data_off", "Market data is not set up on this server.");
   const { results: top } = await db
     .prepare("SELECT * FROM token_stats WHERE dex_price IS NOT NULL AND token_price IS NOT NULL ORDER BY liquidity_usd DESC LIMIT 12")
     .all<StatsDb>();
   const since = now() - 26 * 3600_000;
-  const spark = new Map<string, { ts: number; p: number }[]>();
+  let spark = new Map<string, number[]>();
   if (top.length) {
     const marks = top.map(() => "?").join(",");
     const { results } = await db
-      .prepare(`SELECT symbol, ts, token_price FROM price_points WHERE ts >= ? AND token_price IS NOT NULL AND symbol IN (${marks}) ORDER BY ts ASC`)
+      .prepare(`SELECT symbol, ts, token_price AS price FROM price_points WHERE ts >= ? AND token_price IS NOT NULL AND symbol IN (${marks}) ORDER BY ts ASC`)
       .bind(since, ...top.map((t) => t.symbol))
-      .all<{ symbol: string; ts: number; token_price: number }>();
-    for (const r of results) {
-      const list = spark.get(r.symbol) ?? [];
-      // one point per hour, the last of each hour
-      const hour = Math.floor(r.ts / 3600_000);
-      if (list.length && Math.floor(list[list.length - 1].ts / 3600_000) === hour) list[list.length - 1] = { ts: r.ts, p: r.token_price };
-      else list.push({ ts: r.ts, p: r.token_price });
-      spark.set(r.symbol, list);
-    }
+      .all<{ symbol: string; ts: number; price: number }>();
+    spark = hourlySpark(results);
   }
   const updated = top.reduce((m, r) => Math.max(m, r.updated_at), 0);
   return json(
@@ -307,7 +315,7 @@ export async function getBoard(db: D1Like | undefined, now: () => number): Promi
     {
       updatedAt: updated ? new Date(updated).toISOString() : null,
       tokens: top.map((r) => {
-        const pts = (spark.get(r.symbol) ?? []).map((x) => x.p);
+        const pts = spark.get(r.symbol) ?? [];
         const first = pts[0];
         return {
           symbol: r.symbol,

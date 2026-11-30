@@ -118,3 +118,21 @@ test("without a database the cron does nothing and history answers 503", async (
   assert.equal(await app.cron({}), null);
   assert.equal((await app(new Request("https://api.equito.pro/v1/elysium/history/wNVDAx"), {})).status, 503);
 });
+
+test("the site's Elysium board: priced tokens deepest first, hourly sparkline, free and cached", async () => {
+  const { call, cron } = setup();
+  await cron();
+  await cron();
+  const b = await call("/public/elysium-board");
+  assert.equal(b.status, 200);
+  // Only tokens with a pool price; the fixture prices 6 tokens.
+  assert.equal(b.body.tokens.length, 6);
+  const depths = b.body.tokens.map((t: any) => t.liquidityUsd);
+  assert.deepEqual(depths, [...depths].sort((x: number, y: number) => y - x));
+  const w = b.body.tokens.find((t: any) => t.symbol === "wNVDAx");
+  assert.deepEqual(
+    { ticker: w.ticker, issuer: w.issuer, priceUsd: w.priceUsd, perpMark: w.perpMark, premiumPct: w.premiumPct, spark: w.spark, changePct: w.changePct },
+    { ticker: "NVDA", issuer: "xStocks", priceUsd: 147.91, perpMark: 147.1, premiumPct: 0.551, spark: [147.91], changePct: 0 },
+  );
+  assert.equal(b.body.updatedAt, "2026-11-30T10:10:00.000Z");
+});

@@ -4,9 +4,9 @@
 // still stores what it got; the missing fields stay null rather than being guessed.
 import { checkAlerts } from "./alerts.ts";
 import { allStocks, type Readers } from "./elysium.ts";
-import { tokensFor } from "./elysium-tokens.ts";
+import { ISSUERS, tokensFor } from "./elysium-tokens.ts";
 import { ApiError, json } from "./http.ts";
-import { historyWindow, toCandles, type D1Like } from "./store.ts";
+import { historyWindow, hourlySpark, toCandles, type D1Like } from "./store.ts";
 
 export async function snapshotElysium(db: D1Like, r: Readers, f: typeof fetch, now: () => number) {
   const ts = now();
@@ -50,4 +50,48 @@ export async function getElysiumHistory(db: D1Like | undefined, raw: string, url
 // Alerts take one token's own symbol exactly as listed (wNVDAx), never a ticker: a ticker can mean several tokens.
 export async function elysiumAlertSymbol(s: string): Promise<boolean> {
   return tokensFor(s).some((t) => t.symbol === s);
+}
+
+// GET /public/elysium-board: the website's market table and ticker tape. Free, not metered, cached 5 minutes. The deepest
+// Elysium tokens that have a pool price, from the last cron run, each with up to 24 hourly prices for a sparkline. One
+// read for the site, so visitors never spend their own free calls on it.
+export async function getElysiumBoard(db: D1Like | undefined, now: () => number): Promise<Response> {
+  if (!db) throw new ApiError(503, "data_off", "Market data is not set up on this server.");
+  const { results: top } = await db
+    .prepare("SELECT * FROM elysium_stats WHERE price_usd IS NOT NULL ORDER BY liquidity_usd DESC LIMIT 12")
+    .all<{ symbol: string; ticker: string; price_usd: number; perp_mark: number | null; premium_pct: number | null; liquidity_usd: number | null; updated_at: number }>();
+  let spark = new Map<string, number[]>();
+  if (top.length) {
+    const marks = top.map(() => "?").join(",");
+    const { results } = await db
+      .prepare(`SELECT symbol, ts, price_usd AS price FROM elysium_points WHERE ts >= ? AND price_usd IS NOT NULL AND symbol IN (${marks}) ORDER BY ts ASC`)
+      .bind(now() - 26 * 3600_000, ...top.map((t) => t.symbol))
+      .all<{ symbol: string; ts: number; price: number }>();
+    spark = hourlySpark(results);
+  }
+  const updated = top.reduce((m, r) => Math.max(m, r.updated_at), 0);
+  return json(
+    200,
+    {
+      updatedAt: updated ? new Date(updated).toISOString() : null,
+      tokens: top.map((r) => {
+        const token = tokensFor(r.symbol).find((t) => t.symbol === r.symbol);
+        const pts = spark.get(r.symbol) ?? [];
+        const first = pts[0];
+        return {
+          symbol: r.symbol,
+          ticker: r.ticker,
+          name: token?.name ?? null,
+          issuer: token ? ISSUERS[token.issuer].name : null,
+          priceUsd: r.price_usd,
+          perpMark: r.perp_mark,
+          premiumPct: r.premium_pct,
+          liquidityUsd: r.liquidity_usd,
+          changePct: first ? Math.round((r.price_usd / first - 1) * 10000) / 100 : null, // over the sparkline window
+          spark: pts,
+        };
+      }),
+    },
+    { "cache-control": "public, max-age=300" },
+  );
 }
