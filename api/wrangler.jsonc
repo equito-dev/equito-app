@@ -33,7 +33,8 @@
   // No cron: DexScreener and the public Elysium node refuse Cloudflare Workers, so the GitHub collector feeds Elysium
   // (POST /internal/elysium/...). The empty list removes the 10-minute schedule an earlier deploy created.
   "triggers": { "crons": [] },
-  "vars": {},
+  // $EQUITO (launched 2026-12-01). HOLDER_MIN = 3,000,000 x 10^18 (decimals() = 18 on chain).
+  "vars": { "HOLDER_TOKEN": "0x03f0dff6d10f59106c6d1f85f359398ca5821fdd", "HOLDER_MIN": "3000000000000000000000000" },
 
   // Market data from the collector (.github/workflows/collector.yml). Schema: migrations/*.sql
   "d1_databases": [{ "binding": "DB", "database_name": "equito", "database_id": "7a2229a6-cd7e-475e-b40e-88b8dad25dbd", "migrations_dir": "migrations" }],

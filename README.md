@@ -38,8 +38,20 @@ terms.
 
 ## Token
 
-$EQUITO has not launched yet. It will launch on Montra on Elysium. Until its contract address appears here and on
-https://equito.pro, no token is official.
+$EQUITO launched on Montra, on Elysium (chain 99901). This is its one contract address:
+
+```
+0x03f0dff6d10f59106c6d1f85f359398ca5821fdd
+```
+
+- Elysium explorer: https://elysium.kinetiq.xyz/token/0x03f0dff6d10f59106c6d1f85f359398ca5821fdd
+- DexScreener: https://dexscreener.com/elysium/0x03f0dff6d10f59106c6d1f85f359398ca5821fdd
+- Montra: https://montramarkets.xyz/token/0x03f0dff6d10f59106c6d1f85f359398ca5821fdd
+
+The same address is on https://equito.pro/token. Any other address is not $EQUITO.
+
+Wallets holding at least 3,000,000 $EQUITO pay half for paid calls: send `x-holder: <your address>` and pay from that
+same address.
 
 ## Repository
 

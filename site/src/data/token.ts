@@ -5,8 +5,8 @@ import { useEffect, useState } from 'react'
 import { API_URL } from '../../../api/src/hosts.ts'
 import { ELYSIUM_EXPLORER } from '../../../api/src/elysium-tokens.ts'
 
-export const TOKEN_ADDRESS: string = ''
-// Montra tokens are plain 18-decimal ERC-20s. Check on the explorer on launch day.
+export const TOKEN_ADDRESS: string = '0x03f0dff6d10f59106c6d1f85f359398ca5821fdd'
+// Read on chain at launch (2026-12-01): decimals() = 18.
 export const TOKEN_DECIMALS = 18
 
 export const TOKEN_LIVE = /^0x[0-9a-fA-F]{40}$/.test(TOKEN_ADDRESS)
