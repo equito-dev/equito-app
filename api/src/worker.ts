@@ -22,6 +22,7 @@ import type { Readers } from "./elysium.ts";
 import {
   elysiumChain, elysiumTicker, getElysiumAsset, getElysiumPortfolio, getElysiumPrice, getElysiumStats, listElysiumAssets, listElysiumStats,
 } from "./elysium-routes.ts";
+import { getElysiumLaunches, scanMontra } from "./elysium-launches.ts";
 import { elysiumAlertSymbol, getElysiumHistory, snapshotElysium } from "./elysium-store.ts";
 import { getElysiumQuote, postElysiumTradeBuild } from "./elysium-swap.ts";
 
@@ -91,6 +92,7 @@ function matchElysium(path: string): Route | null {
   if (path === "/assets") return { units: 1, run: () => listElysiumAssets() };
   if (path === "/stats") return { units: 1, run: (c) => listElysiumStats(c.url, c.ely) };
   if (path === "/quote") return { units: 1, run: (c) => getElysiumQuote(c.elysium(), c.ely.pools, c.url) };
+  if (path === "/launches") return { units: 1, run: (c) => getElysiumLaunches(c.db, c.url, c.now) };
   const m = path.match(/^\/(assets|prices|stats|history|portfolio|research)\/([^/]+)$/);
   if (!m) return null;
   const [, kind, v] = m;
@@ -134,8 +136,24 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
   const rh = new Robinhood(deps.fetch, now);
   const edgar = new Edgar(deps.fetch, now);
   const ely: Readers = { hl: new Hyperliquid(deps.fetch, now), pools: new ElysiumPools(deps.fetch, now), now };
-  // The cron (wrangler.jsonc triggers): Elysium snapshot + Elysium alerts, sharing this isolate's readers and caches.
-  const cron = async (env: Env) => (env.DB ? snapshotElysium(env.DB, ely, deps.fetch, now) : null);
+  // The cron (wrangler.jsonc triggers): Elysium snapshot + alerts, sharing this isolate's readers and caches, and the
+  // Montra launch scan. Each runs even when the other fails; a failure is reported as its message.
+  const cron = async (env: Env) => {
+    if (!env.DB) return null;
+    const [snapshot, launches] = await Promise.allSettled([
+      snapshotElysium(env.DB, ely, deps.fetch, now),
+      scanMontra(env.DB, elysiumChain(env.ELYSIUM_RPC_URLS, deps.fetch), now),
+    ]);
+    const why = (r: PromiseRejectedResult) => (r.reason instanceof Error ? r.reason.message : "unknown");
+    const errors: string[] = [];
+    if (snapshot.status === "rejected") errors.push(`snapshot: ${why(snapshot)}`);
+    if (launches.status === "rejected") errors.push(`launches: ${why(launches)}`);
+    return {
+      snapshot: snapshot.status === "fulfilled" ? snapshot.value : null,
+      launches: launches.status === "fulfilled" ? launches.value : null,
+      errors,
+    };
+  };
   return Object.assign(handle, { cron });
   async function handle(req: Request, env: Env): Promise<Response> {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -202,8 +220,13 @@ export default {
   scheduled(_controller: unknown, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): void {
     ctx.waitUntil(
       app.cron(env).then(
-        (r) => r && console.log("elysium snapshot", JSON.stringify({ tokens: r.tokens, points: r.points, unavailable: r.unavailable, alerts: r.alerts })),
-        (e) => console.error("elysium snapshot", e instanceof Error ? e.message : "unknown"),
+        (r) => {
+          if (!r) return;
+          const s = r.snapshot;
+          console.log("elysium cron", JSON.stringify({ snapshot: s && { tokens: s.tokens, points: s.points, unavailable: s.unavailable, alerts: s.alerts }, launches: r.launches }));
+          for (const e of r.errors) console.error("elysium cron", e);
+        },
+        (e) => console.error("elysium cron", e instanceof Error ? e.message : "unknown"),
       ),
     );
   },

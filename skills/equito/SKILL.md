@@ -59,6 +59,7 @@ Equito answers questions about stock tokens on Robinhood Chain (chain id 4663): 
 | Unsigned approvals + swap (output to `recipient`) | `POST /v1/elysium/trade/build` | `elysium_build_trade` |
 | Candles of one token (token symbol, not ticker) | `GET /v1/elysium/history/{symbol}?interval=1h&days=7` | `elysium_get_history` |
 | Webhook alert on one token (7 days; read or stop at `/v1/alerts/{id}`) | `POST /v1/elysium/alerts` | `elysium_create_alert` |
+| New Montra launches, with first buy, fee lock and copied tickers | `GET /v1/elysium/launches?hours=24` | `elysium_list_launches` |
 | A wallet's Elysium stock tokens, USDC and HYPE | `GET /v1/elysium/portfolio/{address}` | `elysium_get_portfolio` |
 | SEC fundamentals for the company | `GET /v1/elysium/research/{symbol}` | `elysium_get_research` |
 

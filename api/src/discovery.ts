@@ -148,6 +148,13 @@ export const CATALOG: Entry[] = [
     ],
   },
   {
+    method: "GET", path: "/elysium/launches", summary: "Newest Montra launches on Elysium (token, ticker, v4 pool id, creator, quote, time), each with what the launch transaction's own buy spent and the share of supply it got, whether fees are locked, and how many launches in the window reuse its ticker or come from its creator. Read every 10 minutes.", units: 1, tool: "elysium_list_launches", example: "/elysium/launches?hours=24&limit=50",
+    params: [
+      { name: "hours", in: "query", required: false, description: "1 to 168, default 24", example: "24" },
+      { name: "limit", in: "query", required: false, description: "1 to 200, default 50", example: "50" },
+    ],
+  },
+  {
     method: "POST", path: "/elysium/alerts", summary: "A 7-day webhook alert on one Elysium token, checked every 10 minutes: when its metric crosses your value, Equito POSTs a signed JSON message (equito-signature: t=..,v1=HMAC-SHA256). Read or stop it at /alerts/{id}. Returns the id and the webhook secret once.", units: 1, tool: "elysium_create_alert", example: "/elysium/alerts",
     body: {
       type: "object",

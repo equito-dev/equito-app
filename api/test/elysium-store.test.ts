@@ -12,7 +12,7 @@ const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${
 const HL = fixture("elysium-hl-xyz-2026-11-30.json");
 const PAIRS = fixture("elysium-pairs-2026-11-30.json") as Record<string, unknown[]>;
 const T0 = Date.UTC(2026, 10, 30, 10, 0, 0);
-const MIGRATIONS = ["0001_market_data.sql", "0002_launches_alerts.sql", "0003_api_keys.sql", "0004_elysium_market.sql"];
+const MIGRATIONS = ["0001_market_data.sql", "0002_launches_alerts.sql", "0003_api_keys.sql", "0004_elysium_market.sql", "0005_elysium_launches.sql"];
 
 function fakeD1(): { d1: D1Like; db: DatabaseSync } {
   const db = new DatabaseSync(":memory:");
@@ -51,7 +51,7 @@ function setup() {
   const cron = async () => {
     const r = await app.cron(env);
     t += 10 * 60_000;
-    return r!;
+    return r!.snapshot!; // the Montra scan has no node here and fails on its own; launches have their own tests
   };
   return { call, cron, db, hooks };
 }
