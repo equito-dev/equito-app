@@ -12,6 +12,8 @@
 
 export const ELYSIUM_CHAIN_ID = 99901;
 export const ELYSIUM_RPC = "https://rpc.elysium.kinetiq.xyz";
+// Token pages are {ELYSIUM_EXPLORER}/token/{address} (checked in a browser 2026-11-30).
+export const ELYSIUM_EXPLORER = "https://elysium.kinetiq.xyz";
 
 // Pools quoted in these count as real trading; anything else (memecoins paired against a stock token) does not.
 export const ELYSIUM_USDC = "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65";

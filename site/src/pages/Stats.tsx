@@ -1,16 +1,24 @@
-// /stats: the on-chain stock token market at a glance, from GET /public/overview (free, cached 5 minutes).
+// /stats: the Elysium stock token market at a glance, from GET /public/elysium-overview (free, cached 5 minutes).
 import { useEffect, useState } from 'react'
+import { ELYSIUM_EXPLORER } from '../../../api/src/elysium-tokens.ts'
 import { API_BASE } from '../data/board'
 import { ago, pct, timeUtc, tone, usd, usdShort } from '../lib/format'
 
-type Brief = { symbol: string; name: string | null; tokenPrice: number | null; dexPrice: number | null; premiumPct: number | null; liquidityUsd: number | null }
+type Pool = {
+  symbol: string
+  ticker: string
+  name: string | null
+  issuer: string | null
+  priceUsd: number // the deepest trusted pool
+  perpMark: number | null // the Hyperliquid perp it is compared with
+  premiumPct: number | null
+  liquidityUsd: number | null
+}
 type Overview = {
   updatedAt: string | null
-  totals: { tokens: number; tokensWithPool: number; liquidityUsd: number; medianPremiumPct: number | null; launches24h: number }
-  deepest: Brief[]
-  premiums: Brief[]
-  discounts: Brief[]
-  newestLaunches: { token: string; symbol: string | null; name: string | null; createdAt: string }[]
+  totals: { tokens: number; tokensWithPool: number; issuersWithPool: number; liquidityUsd: number; medianPremiumPct: number | null; premiumPools: number; launches24h: number }
+  pools: Pool[]
+  newestLaunches: { token: string; symbol: string | null; name: string | null; quoteSymbol: string | null; createdAt: string }[]
   note: string
 }
 
@@ -18,7 +26,7 @@ function useOverview() {
   const [state, setState] = useState<{ status: 'loading' | 'ready' | 'error'; data: Overview | null }>({ status: 'loading', data: null })
   useEffect(() => {
     let alive = true
-    fetch(API_BASE + '/public/overview')
+    fetch(API_BASE + '/public/elysium-overview')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((data: Overview) => alive && setState({ status: 'ready', data }))
       .catch(() => alive && setState({ status: 'error', data: null }))
@@ -39,22 +47,33 @@ function Kpi({ label, value, sub }: { label: string; value: string; sub?: string
   )
 }
 
-function Table({ title, rows, show }: { title: string; rows: Brief[]; show: 'premium' | 'depth' }) {
+function PoolTable({ pools }: { pools: Pool[] }) {
+  const th = 'px-5 py-3 font-mono text-[11px] font-normal uppercase tracking-[0.14em] text-muted'
   return (
-    <div className="overflow-hidden rounded-2xl border border-line bg-white">
-      <p className="border-b border-line bg-[#fafafa] px-5 py-3 font-mono text-[11px] uppercase tracking-[0.14em] text-muted">{title}</p>
-      <table className="num w-full text-sm">
+    <div className="overflow-x-auto rounded-2xl border border-line bg-white">
+      <table className="num w-full min-w-[640px] text-sm">
+        <thead className="border-b border-line bg-[#fafafa] text-left">
+          <tr>
+            <th className={th}>Token</th>
+            <th className={th}>Issuer</th>
+            <th className={`${th} text-right`}>Pool price</th>
+            <th className={`${th} text-right`}>Perp</th>
+            <th className={`${th} text-right`}>Premium</th>
+            <th className={`${th} text-right`}>Depth</th>
+          </tr>
+        </thead>
         <tbody>
-          {rows.map((r) => (
-            <tr key={r.symbol} className="border-b border-line/70 last:border-0">
+          {pools.map((p) => (
+            <tr key={p.symbol} className="border-b border-line/70 last:border-0">
               <td className="px-5 py-3">
-                <span className="font-semibold">{r.symbol}</span>
-                <span className="ml-2 inline-block max-w-[160px] truncate align-bottom text-muted">{r.name}</span>
+                <span className="font-semibold">{p.symbol}</span>
+                <span className="ml-2 text-muted">{p.name ?? p.ticker}</span>
               </td>
-              <td className="px-5 py-3 text-right">{r.tokenPrice === null ? '—' : usd(r.tokenPrice)}</td>
-              <td className={`px-5 py-3 text-right ${show === 'premium' && r.premiumPct !== null ? tone(r.premiumPct) : 'text-muted'}`}>
-                {show === 'premium' ? (r.premiumPct === null ? '—' : pct(r.premiumPct)) : r.liquidityUsd === null ? '—' : usdShort(r.liquidityUsd)}
-              </td>
+              <td className="px-5 py-3 text-muted">{p.issuer ?? '—'}</td>
+              <td className="px-5 py-3 text-right">{usd(p.priceUsd)}</td>
+              <td className="px-5 py-3 text-right text-muted">{p.perpMark === null ? '—' : usd(p.perpMark)}</td>
+              <td className={`px-5 py-3 text-right ${p.premiumPct === null ? 'text-muted' : tone(p.premiumPct)}`}>{p.premiumPct === null ? '—' : pct(p.premiumPct)}</td>
+              <td className="px-5 py-3 text-right text-muted">{p.liquidityUsd === null ? '—' : usdShort(p.liquidityUsd)}</td>
             </tr>
           ))}
         </tbody>
@@ -70,8 +89,8 @@ export function StatsPage() {
       <div className="flex flex-wrap items-end justify-between gap-6">
         <div>
           <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted">// Stats</p>
-          <h1 className="mt-4 max-w-3xl text-5xl font-semibold leading-[1.02] tracking-[-0.04em] sm:text-6xl">The stock token market on Robinhood Chain.</h1>
-          <p className="mt-5 max-w-xl text-lg text-muted">Every stock token, its Uniswap pools and how far the on-chain price sits from Robinhood's. Read about every hour.</p>
+          <h1 className="mt-4 max-w-3xl text-5xl font-semibold leading-[1.02] tracking-[-0.04em] sm:text-6xl">The stock token market on Elysium.</h1>
+          <p className="mt-5 max-w-xl text-lg text-muted">Every stock token with a pool, how deep it is and how far it trades from the stock's Hyperliquid perp. Read about every hour.</p>
         </div>
         {data?.updatedAt && (
           <span className="flex items-center gap-2 rounded-full border border-line bg-white px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-muted">
@@ -87,28 +106,33 @@ export function StatsPage() {
       ) : (
         <>
           <div className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Kpi label="Stock tokens" value={String(data.totals.tokens)} sub={`${data.totals.tokensWithPool} with a live Uniswap pool`} />
-            <Kpi label="On-chain liquidity" value={usdShort(data.totals.liquidityUsd)} sub="every USDG pool, both sides" />
-            <Kpi label="Median premium" value={data.totals.medianPremiumPct === null ? '—' : pct(data.totals.medianPremiumPct)} sub="pools with $10K+ depth" />
-            <Kpi label="Pons launches" value={String(data.totals.launches24h)} sub="in the last 24 hours" />
+            <Kpi label="Stock tokens" value={String(data.totals.tokens)} sub={`${data.totals.tokensWithPool} with a priced pool, from ${data.totals.issuersWithPool} issuers`} />
+            <Kpi label="On-chain liquidity" value={usdShort(data.totals.liquidityUsd)} sub="every trusted pool, both sides" />
+            <Kpi
+              label="Median premium"
+              value={data.totals.medianPremiumPct === null ? '—' : pct(data.totals.medianPremiumPct)}
+              sub={`over the perp, ${data.totals.premiumPools} pools with $1K+ depth`}
+            />
+            <Kpi label="Montra launches" value={data.totals.launches24h.toLocaleString('en-US')} sub="in the last 24 hours" />
           </div>
 
-          <div className="mt-10 grid gap-4 lg:grid-cols-3">
-            <Table title="Deepest pools" rows={data.deepest} show="depth" />
-            <Table title="Highest premium" rows={data.premiums} show="premium" />
-            <Table title="Biggest discount" rows={data.discounts} show="premium" />
+          <div className="mt-10">
+            <PoolTable pools={data.pools} />
           </div>
-          <p className="mt-4 text-xs text-muted">{data.note} Premium: the deepest pool's price against Robinhood's price for one token. Data, not investment advice.</p>
+          <p className="mt-4 text-xs text-muted">{data.note} Data, not investment advice.</p>
 
           {data.newestLaunches.length > 0 && (
             <div className="mt-14">
-              <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted">// Newest Pons launches</p>
+              <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted">// Newest Montra launches</p>
               <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {data.newestLaunches.map((l) => (
-                  <a key={l.token} href={`https://robinhoodchain.blockscout.com/token/${l.token}`} className="rounded-2xl border border-line bg-white p-5 hover:border-ink/25">
+                  <a key={l.token} href={`${ELYSIUM_EXPLORER}/token/${l.token}`} className="rounded-2xl border border-line bg-white p-5 hover:border-ink/25">
                     <p className="font-semibold">{l.symbol ?? 'Unnamed'}</p>
                     <p className="truncate text-sm text-muted">{l.name ?? l.token}</p>
-                    <p className="mt-3 font-mono text-xs text-muted">{ago(l.createdAt)}</p>
+                    <p className="mt-3 font-mono text-xs text-muted">
+                      {ago(l.createdAt)}
+                      {l.quoteSymbol && ` · paired with ${l.quoteSymbol}`}
+                    </p>
                   </a>
                 ))}
               </div>

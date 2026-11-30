@@ -473,7 +473,7 @@ function Token({ address }: { address: string }) {
           <h2 className="mt-4 text-4xl font-semibold tracking-[-0.03em] sm:text-5xl">Hold it, and every paid call costs half.</h2>
           <p className="mt-4 max-w-md text-muted">
             Wallets holding 2,000,000 $EQUITO pay half for every paid API call, checked live on each call.
-            {address ? '' : ' The token launches on Pons once the API is live.'}
+            {address ? '' : ' The token launches on Montra, on Elysium.'}
           </p>
           {address && (
             <button

@@ -23,7 +23,7 @@ import {
   elysiumChain, elysiumTicker, getElysiumAsset, getElysiumPortfolio, getElysiumPrice, getElysiumStats, listElysiumAssets, listElysiumStats,
 } from "./elysium-routes.ts";
 import { getElysiumCursor, getElysiumLaunches, postElysiumLaunches } from "./elysium-launches.ts";
-import { elysiumAlertSymbol, getElysiumBoard, getElysiumHistory, postElysiumPairs, postElysiumPoolKeys } from "./elysium-store.ts";
+import { elysiumAlertSymbol, getElysiumBoard, getElysiumHistory, getElysiumOverview, postElysiumPairs, postElysiumPoolKeys } from "./elysium-store.ts";
 import { getElysiumQuote, postElysiumTradeBuild, storedKeys, type KeyLookup } from "./elysium-swap.ts";
 
 export { FreeTier };
@@ -167,6 +167,7 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
     if (req.method === "GET" && path === "/v1/keys/me") return safe(() => keyInfo(env, req));
     if (req.method === "GET" && path === "/public/board") return safe(() => getBoard(env.DB, now));
     if (req.method === "GET" && path === "/public/elysium-board") return safe(() => getElysiumBoard(env.DB, now));
+    if (req.method === "GET" && path === "/public/elysium-overview") return safe(() => getElysiumOverview(env.DB, now));
     if (req.method === "GET" && path === "/public/overview") return safe(() => getOverview(env.DB, now));
     // The collector's own door: not metered, guarded by INGEST_KEY.
     if (req.method === "POST" && path === "/internal/snapshot") {

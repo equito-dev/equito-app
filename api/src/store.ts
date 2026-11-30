@@ -337,6 +337,13 @@ export async function getBoard(db: D1Like | undefined, now: () => number): Promi
   );
 }
 
+export function median(xs: number[]): number | null {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
 // ---- GET /public/overview: the website's /stats page. Free, not metered, cached 5 minutes. ----
 // Totals and short top lists from the last collector run and the stored launches; the full per-token table stays a
 // paid call (/v1/stats).
@@ -349,12 +356,6 @@ export async function getOverview(db: D1Like | undefined, now: () => number): Pr
   const priced = pooled.filter((r) => r.token_price !== null && r.premium_pct !== null);
   const liquidity = all.reduce((s, r) => s + (r.liquidity_usd ?? 0), 0);
   const deep = priced.filter((r) => (r.liquidity_usd ?? 0) >= 10_000); // premiums of thin pools say little
-  const median = (xs: number[]) => {
-    if (!xs.length) return null;
-    const s = [...xs].sort((a, b) => a - b);
-    const m = Math.floor(s.length / 2);
-    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-  };
   const brief = (r: StatsDb) => ({ symbol: r.symbol, name: r.name, tokenPrice: r.token_price, dexPrice: r.dex_price, premiumPct: r.premium_pct, liquidityUsd: r.liquidity_usd });
   const byPremium = [...deep].sort((a, b) => (b.premium_pct ?? 0) - (a.premium_pct ?? 0));
   const since = now() - 24 * 3600_000;

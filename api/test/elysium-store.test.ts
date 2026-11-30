@@ -141,3 +141,24 @@ test("the site's Elysium board: priced tokens deepest first, hourly sparkline, f
   );
   assert.equal(b.body.updatedAt, "2026-11-30T10:10:00.000Z");
 });
+
+test("the site's Elysium stats page: every priced token deepest first, median premium from $1K pools, Montra launches", async () => {
+  const { call, cron, db } = setup();
+  await cron();
+  const insert = db.prepare(
+    "INSERT INTO elysium_launches (token, pool_id, creator, quote, quote_symbol, block, created_at, tx, symbol, name, fee_locked, seen_at) VALUES (?, '0x', '0xc', '0x0', 'HYPE', 1, ?, '0x', ?, ?, 0, 0)",
+  );
+  insert.run("0xnew", T0 - 3600_000, "NEW", "Newest");
+  insert.run("0xmid", T0 - 5 * 3600_000, "MID", null);
+  insert.run("0xold", T0 - 30 * 3600_000, "OLD", "Too old for the 24h count");
+  const o = await call("/public/elysium-overview");
+  assert.equal(o.status, 200);
+  // Fixture pools: 6 priced tokens from 3 issuers. Premiums of the 4 pools with $1K+ depth: 0.302, 0.367, 0.467, 0.551
+  // -> median 0.417. scNVDA ($71 deep, +1.067%) stays out of the median but in the list.
+  assert.deepEqual(o.body.totals, { tokens: 26, tokensWithPool: 6, issuersWithPool: 3, liquidityUsd: 126813, medianPremiumPct: 0.417, premiumPools: 4, launches24h: 2 });
+  assert.deepEqual(o.body.pools.map((p: any) => p.symbol), ["wSPYx", "wNVDAx", "EQNVDA", "EQSPCX", "EQTSLA", "scNVDA"]);
+  assert.deepEqual(o.body.pools[2], { symbol: "EQNVDA", ticker: "NVDA", name: "NVIDIA", issuer: "EQX Labs", priceUsd: 147.64, perpMark: 147.1, premiumPct: 0.367, liquidityUsd: 27848.66 });
+  assert.deepEqual(o.body.newestLaunches.map((l: any) => l.symbol), ["NEW", "MID", "OLD"]);
+  assert.equal(o.body.newestLaunches[0].createdAt, "2026-11-30T09:00:00.000Z");
+  assert.equal(o.body.updatedAt, "2026-11-30T10:00:00.000Z");
+});
