@@ -3,10 +3,9 @@
 // Links use the origin the request came in on, so the same build works on api.equito.pro and the temporary host.
 import { SITE_URL } from "./hosts.ts";
 import { MAX_SPREAD_PCT } from "./robinhood.ts";
-import { DEFAULT_FACILITATOR, FREE_CALLS_PER_DAY, NETWORK, UNIT_AMOUNT, UNIT_USD, USDG, X402_VERSION, amountFor, requirementsFor, callPrice } from "./x402.ts";
+import { DEFAULT_FACILITATOR, FREE_CALLS_PER_DAY, NETWORK, UNIT_AMOUNT, UNIT_USD, USDG, X402_VERSION, amountFor, railsFor, requirementsFor, callPrice, type RailEnv } from "./x402.ts";
 import { json } from "./http.ts";
 
-const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const VERSION = "0.2.0";
 export const DESCRIPTION =
   `Stock token data for AI agents on Robinhood Chain (chain 4663): every token, live prices, the DEX premium over the real stock, pool depth, candles, wallet portfolios, corporate actions, Uniswap quotes and unsigned trades. ${FREE_CALLS_PER_DAY} free calls a day per IP, then ${callPrice()} a call in USDG over x402. Equito never holds keys, signs or sends a transaction.`;
@@ -166,16 +165,17 @@ Equito never holds keys and never signs or sends anything. trade/build returns u
 `;
 }
 
-export function x402Listing(origin: string, env: { X402_PAY_TO?: string }) {
+export function x402Listing(origin: string, env: RailEnv) {
   const payTo = env.X402_PAY_TO ?? "";
-  if (!ADDRESS.test(payTo)) return { version: 1, description: DESCRIPTION, resources: [], items: [] };
+  const rails = railsFor(env);
+  if (rails.length === 0) return { version: 1, description: DESCRIPTION, resources: [], items: [] };
   const items = CATALOG.filter((e) => e.units > 0).map((e) => {
     const url = origin + PAID_PREFIX + e.example;
     return {
       resource: url,
       type: "http",
       x402Version: X402_VERSION,
-      accepts: [requirementsFor(payTo, amountFor(e.units))],
+      accepts: rails.map((r) => requirementsFor(r, payTo, amountFor(e.units))),
       metadata: { method: e.method, description: e.summary, mimeType: "application/json", ...(e.body ? { input: e.body } : {}) },
     };
   });

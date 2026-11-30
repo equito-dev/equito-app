@@ -15,12 +15,14 @@ import { handleMcp } from "./mcp.ts";
 import { Edgar, getResearch } from "./research.ts";
 import { getStatus } from "./status.ts";
 import { HOLDER_DISCOUNT_PCT, holderBalance } from "./holder.ts";
+import { claimDeposit, keyInfo, rotateKey } from "./deposits.ts";
 
 export { FreeTier };
 
 // RPC_URLS: comma list of private nodes (Chainstack, Alchemy), tried in turn; the public node is always the last resort.
 // DB: collector snapshots (D1). INGEST_KEY: the key the GitHub Actions collector sends to POST /internal/snapshot.
 // CONTACT_EMAIL: the product contact SEC EDGAR requires in the User-Agent; /v1/research is off without it.
+// ELYSIUM_RPC_URLS: comma list of private Elysium nodes for deposit claims; the public node is the last resort.
 export type Env = MeterEnv & { RPC_URLS?: string; RPC_URL?: string; DB?: D1Like; INGEST_KEY?: string; CONTACT_EMAIL?: string };
 
 type Ctx = { rh: Robinhood; chain: Chain; req: Request; url: URL; now: () => number; db?: D1Like; edgar: Edgar; contact?: string };
@@ -121,6 +123,10 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
       return safe(() => getStatus(env, { chain: new Chain(rpcUrls(env.RPC_URLS, env.RPC_URL), deps.fetch), rh, fetch: deps.fetch, now }));
     }
     if (req.method === "GET" && path === "/v1/holder") return safe(() => holderLookup(env, url, deps.fetch));
+    // Prepaid keys: claiming a deposit, replacing a lost key and reading the balance are free.
+    if (req.method === "POST" && path === "/v1/keys") return safe(() => claimDeposit(env, req, deps.fetch, now));
+    if (req.method === "POST" && path === "/v1/keys/rotate") return safe(() => rotateKey(env, req, now));
+    if (req.method === "GET" && path === "/v1/keys/me") return safe(() => keyInfo(env, req));
     if (req.method === "GET" && path === "/public/board") return safe(() => getBoard(env.DB, now));
     if (req.method === "GET" && path === "/public/overview") return safe(() => getOverview(env.DB, now));
     // The collector's own door: not metered, guarded by INGEST_KEY.
@@ -152,7 +158,7 @@ export function createApp(deps: { fetch: typeof fetch; now?: () => number }) {
     const cfg = holderConfig(env);
     const isHolder = cfg ? holderCheck(urls[0], cfg, deps.fetch) : undefined;
     const ctx: Ctx = { rh, chain, req, url, now, db: env.DB, edgar, contact: env.CONTACT_EMAIL };
-    return safe(() => meter(req, env, route.units, () => safe(() => route.run(ctx)), { fetch: deps.fetch, isHolder }, paidOnly));
+    return safe(() => meter(req, env, route.units, () => safe(() => route.run(ctx)), { fetch: deps.fetch, now, isHolder }, paidOnly));
   };
 }
 

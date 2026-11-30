@@ -1,6 +1,6 @@
-// Robinhood Chain reads over plain JSON-RPC. Many eth_calls go out as ONE batched request (max 100 per batch, the
-// public node's limit), so a whole token's facts cost one round trip. A call that reverts comes back as null, never a
-// guess. viem only encodes and decodes; the transport is our own fetch so tests can hand in a fake.
+// EVM chain reads (Robinhood Chain, Elysium) over plain JSON-RPC. Many eth_calls go out as ONE batched request (max
+// 100 per batch, the public node's limit), so a whole token's facts cost one round trip. A call that reverts comes back
+// as null, never a guess. viem only encodes and decodes; the transport is our own fetch so tests can hand in a fake.
 import { decodeFunctionResult, encodeFunctionData, type Abi } from "viem";
 import { ApiError } from "./http.ts";
 
@@ -9,12 +9,13 @@ const MAX_BATCH = 100;
 
 export type Call = { to: string; abi: Abi; functionName: string; args?: readonly unknown[] };
 
-// "a, b ,c" -> ["a","b","c"], always ending with the public node as the last resort. URLs can carry API keys, so they
-// are never logged or put in an error: a node is named by its position only.
-export function rpcUrls(...values: (string | undefined)[]): string[] {
+// "a, b ,c" -> ["a","b","c"], always ending with the chain's public node as the last resort. URLs can carry API keys,
+// so they are never logged or put in an error: a node is named by its position only.
+export function nodeList(publicRpc: string, ...values: (string | undefined)[]): string[] {
   const list = values.flatMap((v) => (v ?? "").split(",")).map((s) => s.trim()).filter(Boolean);
-  return [...new Set([...list, PUBLIC_RPC])];
+  return [...new Set([...list, publicRpc])];
 }
+export const rpcUrls = (...values: (string | undefined)[]): string[] => nodeList(PUBLIC_RPC, ...values);
 
 let rotation = 0;
 
@@ -22,10 +23,12 @@ export class Chain {
   private urls: string[];
   private f: typeof fetch;
   private retryWaitMs: number;
-  constructor(urls: string | string[], f: typeof fetch, retryWaitMs = 1500) {
+  private label: string; // the chain's name in error messages
+  constructor(urls: string | string[], f: typeof fetch, retryWaitMs = 1500, label = "Robinhood Chain") {
     this.urls = Array.isArray(urls) ? (urls.length ? urls : [PUBLIC_RPC]) : [urls];
     this.f = f;
     this.retryWaitMs = retryWaitMs;
+    this.label = label;
   }
 
   // Each batch starts at the next node in turn; on a 429 or an outage the same batch moves on to the next node.
@@ -44,7 +47,7 @@ export class Chain {
         }
       }
     }
-    throw last ?? new ApiError(502, "chain_unavailable", "Robinhood Chain could not be read just now. Try again shortly.");
+    throw last ?? new ApiError(502, "chain_unavailable", `${this.label} could not be read just now. Try again shortly.`);
   }
 
   private async batchOn(url: string, payload: { jsonrpc: "2.0"; id: number; method: string; params: unknown[] }[]): Promise<Map<number, unknown>> {
@@ -58,12 +61,12 @@ export class Chain {
       });
       body = await res.json();
     } catch {
-      throw new ApiError(502, "chain_unavailable", "Robinhood Chain could not be read just now. Try again shortly.");
+      throw new ApiError(502, "chain_unavailable", `${this.label} could not be read just now. Try again shortly.`);
     }
     if (!Array.isArray(body)) {
       // The public node answers a whole batch with one error object when it rate-limits (429).
       const code = (body as { error?: { code?: unknown } } | null)?.error?.code;
-      if (code === 429) throw new ApiError(503, "chain_busy", "The Robinhood Chain node is rate-limiting us right now. Try again in a minute.");
+      if (code === 429) throw new ApiError(503, "chain_busy", `The ${this.label} node is rate-limiting us right now. Try again in a minute.`);
       throw new ApiError(502, "chain_unavailable", "The chain node answered something we could not read.");
     }
     // Some nodes answer a busy moment inside the batch: most calls fine, a few with a rate-limit error. Those must not
@@ -72,7 +75,7 @@ export class Chain {
       const e = r?.error;
       return !!e && (e.code === 429 || e.code === -32005 || /rate|limit|too many|capacity|exceed|throttl/i.test(String(e.message ?? "")));
     });
-    if (limited) throw new ApiError(503, "chain_busy", "The Robinhood Chain node is rate-limiting us right now. Try again in a minute.");
+    if (limited) throw new ApiError(503, "chain_busy", `The ${this.label} node is rate-limiting us right now. Try again in a minute.`);
     // A node whose plan cannot serve a call is not a revert either: the next node may serve it. Seen 2026-11-29 inside
     // a batch with HTTP 200: free Chainstack refuses eth_getLogs and block headers older than ~10 blocks ("Archive,
     // Debug and Trace requests are not available on your current plan", -32002); free Alchemy caps eth_getLogs at a
@@ -83,7 +86,7 @@ export class Chain {
       const e = r?.error;
       return !!e && /current plan|free tier|upgrade to|archive|beyond current head/i.test(String(e.message ?? ""));
     });
-    if (unsupported) throw new ApiError(502, "chain_unsupported", "No Robinhood Chain node could serve this request just now.");
+    if (unsupported) throw new ApiError(502, "chain_unsupported", `No ${this.label} node could serve this request just now.`);
     const out = new Map<number, unknown>();
     for (const r of body as { id?: unknown; result?: unknown; error?: unknown }[]) {
       if (typeof r?.id === "number" && r.error === undefined) out.set(r.id, r.result);

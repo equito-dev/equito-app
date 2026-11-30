@@ -2,8 +2,8 @@
 
 export const CORS: Record<string, string> = {
   "access-control-allow-origin": "*",
-  "access-control-allow-headers": "content-type, payment-signature, x-holder",
-  "access-control-expose-headers": "payment-required, payment-response, x-free-calls-left",
+  "access-control-allow-headers": "content-type, payment-signature, x-holder, x-api-key, authorization",
+  "access-control-expose-headers": "payment-required, payment-response, x-free-calls-left, x-balance-usd",
   "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
 };
 
