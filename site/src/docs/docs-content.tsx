@@ -6,7 +6,6 @@ import type { ReactNode } from 'react'
 import { CATALOG, type Entry } from '../../../api/src/discovery.ts'
 import { API_URL as API, SITE_URL as SITE } from '../../../api/src/hosts.ts'
 import { FREE_CALLS_PER_DAY, USDG, callPrice } from '../../../api/src/x402.ts'
-import { TOKEN_ADDRESS } from '../data/token'
 import { CodeBlock } from './code-block'
 
 const REPO = 'https://github.com/equito-dev/equito-app'
@@ -210,7 +209,6 @@ export const GROUPS: DocGroup[] = [
               ['Free', `${FREE_CALLS_PER_DAY} calls a day per IP`, 'No key, no wallet'],
               ['Per call', callPrice(), 'USDG on Robinhood Chain'],
               ['trade/build', callPrice(2), 'Unsigned approve + swap'],
-              ['$EQUITO holders', 'Half', 'Pay from the holding wallet'],
             ]} />
             <H2>How an agent pays</H2>
             <ol className="mt-4 list-decimal space-y-2 pl-5 text-muted">
@@ -407,19 +405,6 @@ const trade = await eq.buildTrade({ symbol: "NVDA", side: "buy", amount: 100, re
             [<C>liquidityUsd</C>, "Every USDG pool of the token, both sides, valued at Robinhood's price, or at the pool's own price when Robinhood has none."],
             ['Lists, candles, launches', 'From a collector that reads the chain about once an hour; each answer says when.'],
           ]} />
-        ),
-      },
-      {
-        slug: 'token',
-        title: '$EQUITO',
-        lead: 'Hold it, and every paid call costs half.',
-        body: () => (
-          <>
-            <P>Wallets holding 2,000,000 $EQUITO pay half for every paid call. The balance is read live on each call, and the payment must come from that wallet: send <C>x-holder: &lt;address&gt;</C> and pay from it.</P>
-            {TOKEN_ADDRESS
-              ? <P>Contract on Robinhood Chain: <C>{TOKEN_ADDRESS}</C>. This is the only Equito token.</P>
-              : <Note>The token launches on Pons once the API is live. Until then no contract is official; anything claiming to be $EQUITO is not ours.</Note>}
-          </>
         ),
       },
     ],

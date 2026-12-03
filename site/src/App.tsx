@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Bot, Check, Coins, Copy, FileText, Gauge, KeyRound, LineChart, Repeat, Wallet, Zap } from 'lucide-react'
-import { TOKEN_ADDRESS } from './data/token'
 import { useBoard, type Board, type BoardToken } from './data/board'
 import { StatsPage } from './pages/Stats'
 import { DocsPage } from './pages/Docs'
@@ -37,7 +36,6 @@ export default function App() {
           <Agents />
           <Products />
           <Pricing />
-          <Token address={TOKEN_ADDRESS} />
           <Closing />
         </>
       )}
@@ -475,48 +473,12 @@ function Pricing() {
           </div>
         ))}
       </div>
-      <p className="mt-6 text-sm text-muted">Holders of 2,000,000 $EQUITO or more pay half on every paid call.</p>
     </section>
   )
 }
 
 // Fades a panel image into the panel on its left edge, so text on the left stays clean.
 const PANEL_FADE = 'linear-gradient(to right, transparent, black 35%)'
-
-// The $EQUITO panel. Before launch it says what the token will do; the contract row appears once TOKEN_ADDRESS is set.
-function Token({ address }: { address: string }) {
-  const [copied, setCopied] = useState(false)
-  return (
-    <section className="mx-auto max-w-7xl px-4 pb-24 sm:px-8">
-      <div className="relative grid min-h-[340px] overflow-hidden rounded-3xl bg-[#f1f2f3] md:grid-cols-2">
-        <div className="relative z-10 flex flex-col justify-center p-8 sm:p-12">
-          <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted">// $EQUITO</p>
-          <h2 className="mt-4 text-4xl font-semibold tracking-[-0.03em] sm:text-5xl">Hold it, and every paid call costs half.</h2>
-          <p className="mt-4 max-w-md text-muted">
-            Wallets holding 2,000,000 $EQUITO pay half for every paid API call, checked live on each call.
-            {address ? '' : ' The token launches on Pons once the API is live.'}
-          </p>
-          {address && (
-            <button
-              onClick={() => navigator.clipboard.writeText(address).then(() => setCopied(true))}
-              className="mt-7 flex w-fit items-center gap-3 rounded-xl border border-line bg-white px-4 py-3 font-mono text-sm"
-            >
-              <span className="rounded-md bg-ink px-2 py-1 text-xs text-white">CA</span>
-              {address.slice(0, 6)}…{address.slice(-4)}
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-            </button>
-          )}
-        </div>
-        <img
-          src="/media/panel-token.webp"
-          alt=""
-          style={{ maskImage: PANEL_FADE, WebkitMaskImage: PANEL_FADE }}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-right opacity-25 md:static md:opacity-100"
-        />
-      </div>
-    </section>
-  )
-}
 
 function Closing() {
   return (
