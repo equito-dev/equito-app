@@ -1,17 +1,40 @@
 {
   "name": "equito",
-  "version": "0.1.2",
+  "version": "0.3.0",
   "description": "Stock token data on Robinhood Chain: prices, DEX premium, pools, candles, portfolios, SEC research, Uniswap quotes and unsigned trades. Pays per call over x402 when you hand it a signer.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
-  "files": ["dist", "README.md", "LICENSE"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "sideEffects": false,
-  "engines": { "node": ">=18" },
-  "keywords": ["robinhood-chain", "tokenized-stocks", "stock-tokens", "x402", "uniswap", "ai-agents", "api"],
-  "repository": { "type": "git", "url": "git+https://github.com/equito-dev/equito-app.git", "directory": "sdk" },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "robinhood-chain",
+    "tokenized-stocks",
+    "stock-tokens",
+    "x402",
+    "uniswap",
+    "ai-agents",
+    "api"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/equito-dev/equito-app.git",
+    "directory": "sdk"
+  },
   "homepage": "https://equito.pro/docs/sdk",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
